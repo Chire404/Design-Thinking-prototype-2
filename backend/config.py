@@ -97,6 +97,9 @@ class Config:
         self.DEFAULT_QR_TTL_SECONDS: int = int(
             overrides.get("DEFAULT_QR_TTL_SECONDS", os.getenv("DEFAULT_QR_TTL_SECONDS", "90"))
         )
+        self.QR_SCAN_COOLDOWN_SECONDS: int = int(
+            overrides.get("QR_SCAN_COOLDOWN_SECONDS", os.getenv("QR_SCAN_COOLDOWN_SECONDS", "8"))
+        )
         self.LOW_BALANCE_THRESHOLD_VND: int = int(
             overrides.get("LOW_BALANCE_THRESHOLD_VND", os.getenv("LOW_BALANCE_THRESHOLD_VND", "20000"))
         )

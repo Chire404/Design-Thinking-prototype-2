@@ -812,6 +812,43 @@ html, body {
   line-height: 1.45;
 }
 
+.qr-consumed-state {
+  text-align: center;
+  padding: 24px 16px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #ECFDF5 0%, #F0FDFA 100%);
+  border: 2px solid #34D399;
+  margin: 8px 0;
+}
+
+.qr-consumed-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #059669;
+  color: #FFFFFF;
+  font-size: 1.7rem;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+  box-shadow: 0 8px 20px rgba(5, 150, 105, 0.28);
+}
+
+.qr-consumed-state h3 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+  color: #065F46;
+}
+
+.qr-consumed-state p {
+  margin: 0 0 14px;
+  font-size: 0.85rem;
+  color: #047857;
+  line-height: 1.45;
+}
+
 /* TOPUP VIEW */
 .amount-chips {
   display: grid;

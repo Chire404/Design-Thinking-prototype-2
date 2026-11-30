@@ -918,3 +918,56 @@ def test_p2_11_dynamic_priority_categories_mutual_plan_hiding_and_user_csv_bulk_
     assert "MONTHLY_STANDARD" not in lec_codes
     assert "MONTHLY_STUDENT" not in lec_codes
     assert "STAFF_UNLIMITED" not in lec_codes
+
+
+def test_p2_12_qr_single_use_no_silent_auto_reissue_and_anti_passback_cooldown(app):
+    _, tok_u, _, _ = register_and_login_user(app, "no_double_scan", "nodbl@example.com", "Trần Chống Quét Trùng")
+    _, adm_token, _, _ = login_admin(app)
+    client = app.test_client()
+    u_auth = {"Authorization": f"Bearer {tok_u}"}
+    adm_auth = {"Authorization": f"Bearer {adm_token}"}
+
+    # Enable real production 8-second anti-passback cooldown
+    app.config["QR_SCAN_COOLDOWN_SECONDS"] = 8
+
+    ord_20k = client.post("/api/topups", headers=u_auth, json={"amount": 20000}).get_json()["data"]
+    client.post(
+        f"/api/admin/topups/{ord_20k['id']}/confirm",
+        headers=adm_auth,
+        json={"bank_reference": "STMT-NODBL-20K"},
+    )
+
+    # 1. User issues QR #1 -> Admin scans QR #1 -> deducts 4.000 VND (20.000 -> 16.000)
+    qr1 = client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "SINGLE"}).get_json()["data"]
+    scan1 = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr1["qr_token"]})
+    assert scan1.status_code == 200
+    s1_data = scan1.get_json()["data"]
+    assert s1_data["balance_after"] == 16000
+    assert s1_data["qr_consumed"] is True
+
+    # 2. NO unsolicited new ACTIVE QR token was silently created after scan!
+    cur = client.get("/api/qr/current", headers=u_auth).get_json()["data"]
+    assert cur["has_active_token"] is False
+    assert cur["last_usage"]["qr_token_id"] == qr1["token_id"]
+
+    # 3. Re-scanning QR #1 is STRICTLY rejected with 409 QR_ALREADY_USED and 0 VND deducted!
+    rescan_same = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr1["qr_token"]})
+    assert rescan_same.status_code == 409
+    assert rescan_same.get_json()["error"]["code"] == "QR_ALREADY_USED"
+    assert client.get("/api/user/balance", headers=u_auth).get_json()["data"]["wallet"]["balance"] == 16000
+
+    # 4. Even if User immediately issues a brand-new QR #2 within 8s cooldown, backend blocks accidental double-charge!
+    qr2 = client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "SINGLE"}).get_json()["data"]
+    scan_too_fast = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr2["qr_token"]})
+    assert scan_too_fast.status_code == 429
+    assert scan_too_fast.get_json()["error"]["code"] == "SCAN_COOLDOWN_ACTIVE"
+    assert client.get("/api/user/balance", headers=u_auth).get_json()["data"]["wallet"]["balance"] == 16000
+
+    # 5. Once the 8s cooldown passes, scanning QR #2 succeeds cleanly (16.000 -> 12.000)!
+    with app.app_context():
+        with atomic_transaction() as conn:
+            conn.execute("UPDATE usage_transactions SET created_at = '2020-01-01T00:00:00.000000Z'")
+
+    scan2_ok = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr2["qr_token"]})
+    assert scan2_ok.status_code == 200
+    assert scan2_ok.get_json()["data"]["balance_after"] == 12000

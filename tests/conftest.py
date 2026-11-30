@@ -31,6 +31,7 @@ def app(tmp_path: Path):
             "PAYMENT_WEBHOOK_SECRET": TEST_WEBHOOK_SECRET,
             "PAYMENT_WEBHOOK_PROVIDER": "SEPAY_COMPATIBLE",
             "RATE_LIMIT_ENABLED": False,
+            "QR_SCAN_COOLDOWN_SECONDS": 0,
         }
     )
     with flask_app.app_context():

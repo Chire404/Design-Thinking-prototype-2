@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.svg" />
-  <link rel="stylesheet" href="/static/css/user.css?v=2.9" />
+  <link rel="stylesheet" href="/static/css/user.css?v=2.10" />
 </head>
 <body>
   <script>
@@ -206,6 +206,15 @@
                 </div>
               </div>
 
+              <div id="home-qr-consumed-box" class="qr-consumed-state" style="display:none;">
+                <div class="qr-consumed-icon">&#10004;</div>
+                <h3>Mã QR Đã Được Quét Qua Cổng!</h3>
+                <p id="home-qr-consumed-desc">Giao dịch hợp lệ — Mã QR cũ đã bị vô hiệu hóa để chống quét lặp và trừ tiền trùng.</p>
+                <button type="button" class="vp-btn vp-btn--primary" id="btn-home-issue-next">
+                  Tạo mã QR mới cho lượt tiếp theo
+                </button>
+              </div>
+
               <div id="home-qr-locked-box" class="qr-locked-state">
                 <div class="qr-locked-icon">&#128274;</div>
                 <h3 id="home-qr-locked-title">Mã QR Đang Tạm Khóa</h3>
@@ -302,6 +311,15 @@
               </div>
             </div>
 
+            <div class="qr-consumed-state" id="single-qr-consumed" style="display:none;">
+              <div class="qr-consumed-icon">&#10004;</div>
+              <h3>Mã QR Vé Lượt Đã Được Quét!</h3>
+              <p id="single-qr-consumed-desc">Mã QR này đã sử dụng và bị hủy vĩnh viễn để chống quét lại.</p>
+              <button type="button" class="vp-btn vp-btn--primary" id="btn-single-issue-next">
+                Tạo mã QR mới cho lượt tiếp theo
+              </button>
+            </div>
+
             <div class="qr-locked-state" id="single-qr-locked" style="display:none;">
               <div class="qr-locked-icon">&#9888;</div>
               <h3 id="single-locked-title">Chưa Đủ Số Dư Cho Vé Lượt</h3>
@@ -331,7 +349,7 @@
             </div>
 
             <div class="pass-security-note">
-              Mỗi lần cổng Admin quét thành công sẽ trừ đúng <strong>4.000 VNĐ</strong> từ Ví số dư và tự động đổi sang mã QR mới.
+              Mỗi mã QR chỉ dùng <strong>1 lần duy nhất</strong>: ngay khi cổng Admin quét thành công sẽ trừ đúng <strong>4.000 VNĐ</strong> và ẩn mã QR cũ để chống trừ tiền trùng. Nhấn tạo mã mới cho lượt đi tiếp theo.
             </div>
           </div>
         </div>
@@ -360,6 +378,15 @@
                       &#8635; Cấp mã mới
                     </button>
                   </div>
+                </div>
+
+                <div class="qr-consumed-state" id="monthly-qr-consumed" style="display:none;">
+                  <div class="qr-consumed-icon">&#10004;</div>
+                  <h3>Mã QR Vé Tháng Đã Được Quét!</h3>
+                  <p id="monthly-qr-consumed-desc">Qua cổng miễn phí 0 VNĐ — Mã QR cũ đã bị vô hiệu hóa.</p>
+                  <button type="button" class="vp-btn vp-btn--primary" id="btn-monthly-issue-next">
+                    Tạo mã QR mới cho lượt tiếp theo
+                  </button>
                 </div>
 
                 <div class="qr-locked-state" id="monthly-qr-locked">
@@ -789,7 +816,7 @@
     </div>
   </div>
 
-  <script src="/static/js/api.js?v=2.9"></script>
-  <script src="/static/js/user_app.js?v=2.9"></script>
+  <script src="/static/js/api.js?v=2.10"></script>
+  <script src="/static/js/user_app.js?v=2.10"></script>
 </body>
 </html>

@@ -199,14 +199,45 @@ def get_current_qr_status(user_id: int, qr_hmac_secret: str, issue_if_missing: b
         eff_status = "SUSPENDED" if wallet["status"] == "LOCKED" else user["status"]
         card_status = compute_card_status(eff_status, balance, fare, has_active_pass=(active_pass is not None))
 
-        active_row = conn.execute(
+        active_rows = conn.execute(
             """
-            SELECT id, expires_at, created_at FROM qr_tokens
+            SELECT id, ticket_mode, expires_at, created_at FROM qr_tokens
             WHERE card_id = ? AND status = 'ACTIVE' AND expires_at > ?
-            ORDER BY id DESC LIMIT 1
+            ORDER BY id DESC
             """,
             (card["id"], now_iso),
+        ).fetchall()
+        active_row = active_rows[0] if active_rows else None
+        active_tokens_by_mode = {"SINGLE": None, "MONTHLY": None}
+        for ar in active_rows:
+            m = str(ar["ticket_mode"] or "SINGLE").upper()
+            if m in active_tokens_by_mode and active_tokens_by_mode[m] is None:
+                active_tokens_by_mode[m] = int(ar["id"])
+
+        last_usage_row = conn.execute(
+            """
+            SELECT id, transaction_code, qr_token_id, amount, payment_method, balance_after, created_at
+            FROM usage_transactions
+            WHERE user_id = ? AND status = 'SUCCESS'
+            ORDER BY id DESC LIMIT 1
+            """,
+            (user_id,),
         ).fetchone()
+        last_usage = None
+        if last_usage_row:
+            is_mp = last_usage_row["payment_method"] == "MONTHLY_PASS"
+            last_usage = {
+                "id": int(last_usage_row["id"]),
+                "transaction_code": last_usage_row["transaction_code"],
+                "qr_token_id": int(last_usage_row["qr_token_id"]),
+                "ticket_mode": "MONTHLY" if is_mp else "SINGLE",
+                "payment_method": last_usage_row["payment_method"],
+                "amount": int(last_usage_row["amount"]),
+                "amount_formatted": "0 VNĐ (Vé Tháng)" if is_mp else f"-{format_vnd(last_usage_row['amount'])}",
+                "balance_after": int(last_usage_row["balance_after"]),
+                "balance_formatted": format_vnd(last_usage_row["balance_after"]),
+                "scanned_at": last_usage_row["created_at"],
+            }
 
     if card_status == "ACTIVE" and issue_if_missing and active_row is None:
         return issue_or_refresh_user_qr(user_id, qr_hmac_secret)
@@ -223,6 +254,8 @@ def get_current_qr_status(user_id: int, qr_hmac_secret: str, issue_if_missing: b
         "active_pass": active_pass,
         "has_active_token": bool(active_row and card_status == "ACTIVE"),
         "active_token_id": active_row["id"] if active_row and card_status == "ACTIVE" else None,
+        "active_tokens": active_tokens_by_mode if card_status == "ACTIVE" else {"SINGLE": None, "MONTHLY": None},
+        "last_usage": last_usage,
         "expires_at": active_row["expires_at"] if active_row and card_status == "ACTIVE" else None,
         "remaining_seconds": remaining_seconds if card_status == "ACTIVE" else 0,
         "balance": balance,
@@ -268,6 +301,7 @@ def scan_and_deduct_qr(
     raw_qr_token: str,
     qr_hmac_secret: str,
     idempotency_key: str | None = None,
+    scan_cooldown_seconds: int = 0,
 ) -> dict:
     """Execute atomic QR verification with Monthly Pass (0 VND) priority or 4.000 VND Wallet deduction."""
     raw_qr_token = (raw_qr_token or "").strip()
@@ -480,6 +514,36 @@ def scan_and_deduct_qr(
                     400,
                 )
 
+        if rejected is None and scan_cooldown_seconds > 0:
+            last_ok = conn.execute(
+                """
+                SELECT id, created_at FROM usage_transactions
+                WHERE card_id = ? AND status = 'SUCCESS'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (card["id"],),
+            ).fetchone()
+            if last_ok:
+                elapsed_sec = (now_dt - parse_iso(last_ok["created_at"])).total_seconds()
+                if 0 <= elapsed_sec < scan_cooldown_seconds:
+                    remain_wait = max(1, int(scan_cooldown_seconds - elapsed_sec + 0.99))
+                    _record_failed_scan(
+                        conn,
+                        admin_id=admin_id,
+                        user_id=user_id,
+                        card_number=card_number,
+                        balance_before=balance_before,
+                        error_code="SCAN_COOLDOWN_ACTIVE",
+                        message=f"Chặn quét trùng: thẻ vừa qua cổng {int(elapsed_sec)}s trước (chờ thêm {remain_wait}s).",
+                        idempotency_key=idem_key,
+                    )
+                    rejected = AppError(
+                        "SCAN_COOLDOWN_ACTIVE",
+                        f"Thẻ này vừa quét qua cổng cách đây {int(elapsed_sec)} giây — hệ thống tạm chặn quét lại trong {remain_wait} giây để chống trừ tiền trùng!",
+                        429,
+                        {"retry_after_seconds": remain_wait},
+                    )
+
         if rejected is None:
             claim_cur = conn.execute(
                 """
@@ -577,29 +641,20 @@ def scan_and_deduct_qr(
             usage_id = int(usage_cur.lastrowid)
 
             remaining_pass = get_active_pass_in_tx(conn, user_id)
+            # CRITICAL ANTI-RESCAN RULE:
+            # Never silently auto-issue a brand-new ACTIVE QR token right after a scan!
+            # Doing so caused the passenger's phone to swap immediately to a fresh live QR
+            # while still held in front of the Admin camera, resulting in accidental double charges.
+            # Instead, keep all tokens for this mode revoked/used until the passenger explicitly
+            # taps "Tạo mã QR mới cho lượt tiếp theo" (POST /api/qr/issue).
+            conn.execute(
+                "UPDATE qr_tokens SET status = 'REVOKED' WHERE card_id = ? AND ticket_mode = ? AND status = 'ACTIVE'",
+                (card["id"], qr_ticket_mode),
+            )
+            can_reissue_next = (
+                (remaining_pass is not None) if qr_ticket_mode == "MONTHLY" else (balance_after >= fare)
+            )
             next_qr_bundle = None
-            if qr_ticket_mode == "MONTHLY":
-                if remaining_pass is not None:
-                    next_qr_bundle = _issue_qr_token_in_tx(
-                        conn=conn,
-                        user_id=user_id,
-                        card_id=int(card["id"]),
-                        card_version=int(card["card_version"]),
-                        ttl_seconds=ttl,
-                        qr_hmac_secret=qr_hmac_secret,
-                        ticket_mode="MONTHLY",
-                    )
-            else:
-                if balance_after >= fare:
-                    next_qr_bundle = _issue_qr_token_in_tx(
-                        conn=conn,
-                        user_id=user_id,
-                        card_id=int(card["id"]),
-                        card_version=int(card["card_version"]),
-                        ttl_seconds=ttl,
-                        qr_hmac_secret=qr_hmac_secret,
-                        ticket_mode="SINGLE",
-                    )
 
             new_card_status = compute_card_status(
                 "ACTIVE", balance_after, fare, has_active_pass=(remaining_pass is not None)
@@ -718,7 +773,9 @@ def scan_and_deduct_qr(
                 "balance_after_formatted": format_vnd(balance_after),
                 "scanned_at": now_iso,
                 "admin_name": admin["full_name"],
-                "qr_reissued": next_qr_bundle is not None,
+                "qr_reissued": can_reissue_next,
+                "qr_consumed": True,
+                "used_token_id": int(qr_row["id"]),
             }
 
             post_commit_user_events.append(
@@ -727,6 +784,9 @@ def scan_and_deduct_qr(
                     "card_scanned",
                     {
                         "transaction_code": usage_tx_code,
+                        "ticket_mode": qr_ticket_mode,
+                        "used_token_id": int(qr_row["id"]),
+                        "qr_consumed": True,
                         "payment_method": payment_method,
                         "amount": effective_amount,
                         "amount_formatted": amt_fmt,
@@ -734,7 +794,7 @@ def scan_and_deduct_qr(
                         "balance_after": balance_after,
                         "balance_formatted": format_vnd(balance_after),
                         "card_status": new_card_status,
-                        "next_qr": next_qr_bundle,
+                        "next_qr": None,
                         "scanned_at": now_iso,
                     },
                 )

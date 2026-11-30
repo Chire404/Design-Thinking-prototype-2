@@ -16,6 +16,7 @@
     INVALID_QR: "Mã QR không hợp lệ hoặc không thuộc hệ thống VeloPass.",
     EXPIRED_QR: "Mã QR đã hết hạn hoặc đã được thay bằng mã mới.",
     QR_ALREADY_USED: "Mã QR này đã được sử dụng trước đó (Chống quét trùng).",
+    SCAN_COOLDOWN_ACTIVE: "Thẻ này vừa qua cổng cách đây vài giây — tạm chặn quét lại để tránh trừ tiền 2 lần.",
     INSUFFICIENT_BALANCE: "Số dư thẻ không đủ 4.000 VNĐ để qua cổng.",
     SUSPENDED_ACCOUNT: "Tài khoản thẻ đang bị Quản trị viên tạm khóa.",
     USER_NOT_FOUND: "Không tìm thấy người dùng liên kết với thẻ này.",
@@ -350,7 +351,7 @@
   }
 
   function pruneSeenTokens() {
-    const cutoff = Date.now() - 12000; // Prevent camera re-triggering identical QR held in frame
+    const cutoff = Date.now() - 300000; // Remember already-scanned tokens for 5 minutes so camera never re-scans them!
     for (const [tok, ts] of state.seenTokens.entries()) {
       if (ts < cutoff) state.seenTokens.delete(tok);
     }
@@ -361,7 +362,8 @@
     pruneSeenTokens();
 
     if (!isManualSubmit && state.seenTokens.has(qrToken)) {
-      return; // Ignore same QR still lingering in front of camera lens
+      setScannerPill("MÃ QR NÀY ĐÃ QUÉT — MỜI ĐƯA MÃ MỚI", "busy");
+      return; // Never re-submit an already-scanned QR lingering in front of camera lens
     }
 
     state.isVerifyingScan = true;

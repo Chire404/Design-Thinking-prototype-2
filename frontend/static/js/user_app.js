@@ -14,6 +14,7 @@
     snapshot: null,
     qrSingle: null,
     qrMonthly: null,
+    qrConsumed: { SINGLE: null, MONTHLY: null },
     qrInFlight: { SINGLE: false, MONTHLY: false },
     activeTopup: null,
     proofImageDataUri: "",
@@ -500,6 +501,7 @@
     const m = mode === "MONTHLY" ? "MONTHLY" : "SINGLE";
     if (state.qrInFlight[m] || !isModeEligible(m)) return;
     state.qrInFlight[m] = true;
+    state.qrConsumed[m] = null;
     try {
       const qrData = await VP.api("/api/qr/issue", { method: "POST", body: { ticket_mode: m } });
       if (m === "MONTHLY") state.qrMonthly = qrData;
@@ -512,15 +514,46 @@
     }
   }
 
+  function markQRConsumed(mode, payload) {
+    const m = mode === "MONTHLY" ? "MONTHLY" : "SINGLE";
+    if (m === "MONTHLY") state.qrMonthly = null;
+    else state.qrSingle = null;
+    state.qrConsumed[m] = payload || {
+      amount_formatted: m === "MONTHLY" ? "0 VNĐ (Vé Tháng)" : "-4.000 VNĐ",
+      balance_formatted: state.snapshot?.wallet?.balance_formatted || "",
+      transaction_code: "",
+    };
+    // Immediately dismiss Fullscreen QR Modal so the old screen can NEVER linger in front of camera
+    const fsModal = document.getElementById("modal-fullscreen-qr");
+    if (fsModal && fsModal.style.display !== "none") {
+      fsModal.style.display = "none";
+      document.getElementById("fullscreen-qr-img").src = "";
+    }
+    syncAllQRScreens();
+  }
+
+  function formatConsumedSummary(info) {
+    if (!info) return "Mã QR cũ đã sử dụng và bị hủy vĩnh viễn để chống quét lặp.";
+    const parts = [];
+    if (info.amount_formatted) parts.push(`Đã trừ: ${info.amount_formatted}`);
+    if (info.balance_formatted) parts.push(`Số dư còn: ${info.balance_formatted}`);
+    if (info.transaction_code) parts.push(`Mã GD: ${info.transaction_code}`);
+    return `${parts.join(" • ")}. Mã QR vừa dùng đã bị vô hiệu hóa để chống quét lặp và trừ tiền 2 lần.`;
+  }
+
   function syncAllQRScreens() {
     if (!state.snapshot) return;
     const { user, wallet, system } = state.snapshot;
     const suspended = user.status === "SUSPENDED" || wallet.status === "LOCKED";
 
     const singleOk = isModeEligible("SINGLE");
+    const singleConsumedBox = document.getElementById("single-qr-consumed");
     if (!singleOk) {
       state.qrSingle = null;
+      state.qrConsumed.SINGLE = null;
       document.getElementById("single-qr-active").style.display = "none";
+      document.getElementById("single-qr-img").src = "";
+      if (singleConsumedBox) singleConsumedBox.style.display = "none";
       document.getElementById("single-qr-locked").style.display = "block";
       document.getElementById("single-locked-title").textContent = suspended
         ? "Tài Khoản Đang Tạm Khóa"
@@ -528,8 +561,17 @@
       document.getElementById("single-locked-desc").textContent = suspended
         ? "Quản trị viên đã tạm khóa thẻ."
         : `Số dư hiện tại (${wallet.balance_formatted}) dưới mức ${system.fare_formatted}.`;
+    } else if (state.qrConsumed.SINGLE) {
+      document.getElementById("single-qr-locked").style.display = "none";
+      document.getElementById("single-qr-active").style.display = "none";
+      document.getElementById("single-qr-img").src = "";
+      if (singleConsumedBox) {
+        singleConsumedBox.style.display = "block";
+        document.getElementById("single-qr-consumed-desc").textContent = formatConsumedSummary(state.qrConsumed.SINGLE);
+      }
     } else {
       document.getElementById("single-qr-locked").style.display = "none";
+      if (singleConsumedBox) singleConsumedBox.style.display = "none";
       if (state.qrSingle?.qr_svg_data_uri) {
         document.getElementById("single-qr-active").style.display = "flex";
         document.getElementById("single-qr-img").src = state.qrSingle.qr_svg_data_uri;
@@ -539,12 +581,25 @@
     }
 
     const monthlyOk = isModeEligible("MONTHLY");
+    const monthlyConsumedBox = document.getElementById("monthly-qr-consumed");
     if (!monthlyOk) {
       state.qrMonthly = null;
+      state.qrConsumed.MONTHLY = null;
       document.getElementById("monthly-qr-active").style.display = "none";
+      document.getElementById("monthly-qr-img").src = "";
+      if (monthlyConsumedBox) monthlyConsumedBox.style.display = "none";
       document.getElementById("monthly-qr-locked").style.display = "block";
+    } else if (state.qrConsumed.MONTHLY) {
+      document.getElementById("monthly-qr-locked").style.display = "none";
+      document.getElementById("monthly-qr-active").style.display = "none";
+      document.getElementById("monthly-qr-img").src = "";
+      if (monthlyConsumedBox) {
+        monthlyConsumedBox.style.display = "block";
+        document.getElementById("monthly-qr-consumed-desc").textContent = formatConsumedSummary(state.qrConsumed.MONTHLY);
+      }
     } else {
       document.getElementById("monthly-qr-locked").style.display = "none";
+      if (monthlyConsumedBox) monthlyConsumedBox.style.display = "none";
       if (state.qrMonthly?.qr_svg_data_uri) {
         document.getElementById("monthly-qr-active").style.display = "flex";
         document.getElementById("monthly-qr-img").src = state.qrMonthly.qr_svg_data_uri;
@@ -559,16 +614,20 @@
     document.getElementById("home-qr-mode-sub").textContent =
       homeMode === "MONTHLY"
         ? "Miễn phí 0 VNĐ / lượt quét khi có Vé Tháng hiệu lực"
-        : `Trừ ${system.fare_formatted}/lượt từ Ví số dư & tự xoay mã mới`;
+        : `Mỗi mã QR chỉ dùng 1 lần (-${system.fare_formatted}/lượt) để chống trừ tiền trùng`;
 
     const homeEligible = isModeEligible(homeMode);
     const homeQrObj = homeMode === "MONTHLY" ? state.qrMonthly : state.qrSingle;
+    const homeConsumedInfo = state.qrConsumed[homeMode];
     const homeActive = document.getElementById("home-qr-active-box");
+    const homeConsumedBox = document.getElementById("home-qr-consumed-box");
     const homeLocked = document.getElementById("home-qr-locked-box");
     const ctaBtn = document.getElementById("btn-home-locked-cta");
 
     if (!homeEligible) {
       homeActive.style.display = "none";
+      document.getElementById("home-qr-img").src = "";
+      if (homeConsumedBox) homeConsumedBox.style.display = "none";
       homeLocked.style.display = "block";
       if (suspended) {
         document.getElementById("home-qr-locked-title").textContent = "Thẻ Đang Bị Tạm Khóa";
@@ -589,8 +648,17 @@
         ctaBtn.textContent = "Nạp tiền vào Ví ngay";
         ctaBtn.onclick = () => switchView("topup");
       }
+    } else if (homeConsumedInfo) {
+      homeLocked.style.display = "none";
+      homeActive.style.display = "none";
+      document.getElementById("home-qr-img").src = "";
+      if (homeConsumedBox) {
+        homeConsumedBox.style.display = "block";
+        document.getElementById("home-qr-consumed-desc").textContent = formatConsumedSummary(homeConsumedInfo);
+      }
     } else {
       homeLocked.style.display = "none";
+      if (homeConsumedBox) homeConsumedBox.style.display = "none";
       if (homeQrObj?.qr_svg_data_uri) {
         homeActive.style.display = "flex";
         document.getElementById("home-qr-img").src = homeQrObj.qr_svg_data_uri;
@@ -604,7 +672,7 @@
 
   function updateQRCountdownTick() {
     const updateBar = (qrObj, mode, textId, barId) => {
-      if (!qrObj || !qrObj.expires_at) return;
+      if (!qrObj || !qrObj.expires_at || state.qrConsumed[mode]) return;
       const remainSec = Math.max(0, Math.ceil((new Date(qrObj.expires_at).getTime() - Date.now()) / 1000));
       const ttl = qrObj.ttl_seconds || 90;
       const pct = Math.min(100, Math.max(0, (remainSec / ttl) * 100));
@@ -622,9 +690,33 @@
   }
   setInterval(updateQRCountdownTick, 1000);
 
+  // Fallback watchdog (in case mobile SSE paused): detects if displayed QR token was already scanned!
+  setInterval(async () => {
+    if (document.visibilityState !== "visible") return;
+    if (!state.qrSingle?.token_id && !state.qrMonthly?.token_id) return;
+    try {
+      const cur = await VP.api("/api/qr/current");
+      const lu = cur.last_usage;
+      if (state.qrSingle?.token_id && lu && lu.qr_token_id === state.qrSingle.token_id) {
+        markQRConsumed("SINGLE", lu);
+        refreshDashboard();
+      }
+      if (state.qrMonthly?.token_id && lu && lu.qr_token_id === state.qrMonthly.token_id) {
+        markQRConsumed("MONTHLY", lu);
+        refreshDashboard();
+      }
+    } catch (_) {}
+  }, 3000);
+
   document.getElementById("btn-home-refresh-qr").onclick = () => issueModeQR(state.homeQrMode, true);
   document.getElementById("btn-single-refresh").onclick = () => issueModeQR("SINGLE", true);
   document.getElementById("btn-monthly-refresh").onclick = () => issueModeQR("MONTHLY", true);
+  const btnHomeNext = document.getElementById("btn-home-issue-next");
+  if (btnHomeNext) btnHomeNext.onclick = () => issueModeQR(state.homeQrMode, true);
+  const btnSingleNext = document.getElementById("btn-single-issue-next");
+  if (btnSingleNext) btnSingleNext.onclick = () => issueModeQR("SINGLE", true);
+  const btnMonthlyNext = document.getElementById("btn-monthly-issue-next");
+  if (btnMonthlyNext) btnMonthlyNext.onclick = () => issueModeQR("MONTHLY", true);
 
   document.getElementById("btn-fullscreen-qr").onclick = () => {
     const activeQr = state.homeQrMode === "MONTHLY" ? state.qrMonthly : state.qrSingle;
@@ -1231,6 +1323,7 @@
     es.addEventListener("card_scanned", (ev) => {
       const payload = JSON.parse(ev.data);
       const isPass = payload.payment_method === "MONTHLY_PASS";
+      const scannedMode = payload.ticket_mode || (isPass ? "MONTHLY" : "SINGLE");
       VP.toast(
         isPass
           ? `Qua cổng miễn phí 0 VNĐ bằng Vé Tháng! Ví giữ nguyên ${payload.balance_formatted}.`
@@ -1238,8 +1331,7 @@
         "success",
         "Quét thẻ thành công!"
       );
-      if (isPass) state.qrMonthly = payload.next_qr || null;
-      else state.qrSingle = payload.next_qr || null;
+      markQRConsumed(scannedMode, payload);
       refreshDashboard();
       if (state.activeView === "tickets" && state.ticketSubTab === "MONTHLY") loadMyPasses();
     });

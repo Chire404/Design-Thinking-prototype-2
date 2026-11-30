@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.svg" />
-  <link rel="stylesheet" href="/static/css/user.css?v=2.7" />
+  <link rel="stylesheet" href="/static/css/user.css?v=2.9" />
 </head>
 <body>
   <script>
@@ -385,8 +385,8 @@
               </p>
               <div id="ui-pass-plans-list" class="pass-plans-stack"></div>
               <div id="ui-priority-promo-hint" class="vp-alert vp-alert--warning" style="display:none;margin-top:14px;margin-bottom:0;">
-                <strong>Bạn thuộc diện Học sinh / Sinh viên hoặc Ưu tiên?</strong><br/>
-                Đăng ký minh chứng tại mục <button type="button" class="vp-link-btn" data-goto="account">Tài khoản &rarr; Đối tượng ưu tiên</button> để mở khóa gói ưu đãi dành riêng!
+                <strong>Bạn thuộc diện Học sinh / Sinh viên (HSSV) hoặc Cán bộ / Nhân viên (STAFF)?</strong><br/>
+                Đăng ký minh chứng tại mục <button type="button" class="vp-link-btn" data-goto="account">Tài khoản &rarr; Đối tượng ưu tiên</button> để mở khóa gói vé ưu tiên riêng!
               </div>
             </div>
           </div>
@@ -665,7 +665,7 @@
               </div>
 
               <p class="section-sub" style="margin-bottom:12px;">
-                Xác minh Học sinh / Sinh viên hoặc diện ưu tiên để mở khóa <strong>Gói Vé Tháng Ưu Đãi HSSV (60.000 VNĐ)</strong>.
+                Xác minh diện <strong>HSSV</strong> hoặc <strong>STAFF</strong> để mở khóa gói Vé Tháng / Vé Năm ưu tiên tương ứng.
               </p>
 
               <div id="prio-current-banner" class="vp-alert" style="display:none;"></div>
@@ -674,27 +674,24 @@
                 <div class="vp-field">
                   <label for="prio-type">Nhóm đối tượng ưu tiên</label>
                   <select id="prio-type" required>
-                    <option value="STUDENT">Học sinh / Sinh viên (Thẻ HSSV)</option>
-                    <option value="SENIOR">Người cao tuổi (&gt;= 60 tuổi)</option>
-                    <option value="DISABLED">Người khuyết tật</option>
-                    <option value="CONTRIBUTOR">Người có công</option>
-                    <option value="STAFF">Cán bộ / Nhân viên nội bộ</option>
+                    <option value="STUDENT">Học sinh / Sinh viên (HSSV)</option>
+                    <option value="STAFF">Cán bộ / Nhân viên (STAFF)</option>
                   </select>
                 </div>
 
                 <div class="vp-grid-2">
                   <div class="vp-field">
-                    <label for="prio-card-code">Mã số HSSV / CCCD</label>
-                    <input type="text" id="prio-card-code" placeholder="VD: SV20261089" required minlength="4" maxlength="50" />
+                    <label for="prio-card-code">Mã số HSSV / Mã nhân viên</label>
+                    <input type="text" id="prio-card-code" placeholder="VD: SV20261089 / NV0042" required minlength="4" maxlength="50" />
                   </div>
                   <div class="vp-field">
-                    <label for="prio-org">Trường học / Đơn vị cấp</label>
-                    <input type="text" id="prio-org" placeholder="VD: ĐH Bách Khoa" required minlength="3" maxlength="120" />
+                    <label for="prio-org">Trường học / Đơn vị công tác</label>
+                    <input type="text" id="prio-org" placeholder="VD: ĐH Bách Khoa / Phòng Vận Hành" required minlength="3" maxlength="120" />
                   </div>
                 </div>
 
                 <div class="vp-field">
-                  <label for="prio-proof-file">Ảnh bằng chứng bắt buộc (Thẻ sinh viên, ảnh chụp Portal trường...)</label>
+                  <label for="prio-proof-file">Ảnh bằng chứng bắt buộc (Thẻ HSSV, ảnh chụp Portal trường hoặc Thẻ STAFF...)</label>
                   <input type="file" id="prio-proof-file" accept="image/*" required />
                   <div id="prio-proof-preview-wrap" style="display:none;margin-top:8px;">
                     <img id="prio-proof-preview" src="" alt="Xem trước bằng chứng" style="max-height:140px;border-radius:10px;border:1px solid var(--border);" />
@@ -792,7 +789,7 @@
     </div>
   </div>
 
-  <script src="/static/js/api.js?v=2.6"></script>
-  <script src="/static/js/user_app.js?v=2.6"></script>
+  <script src="/static/js/api.js?v=2.9"></script>
+  <script src="/static/js/user_app.js?v=2.9"></script>
 </body>
 </html>

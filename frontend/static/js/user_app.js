@@ -157,13 +157,15 @@
 
   // --- Populate Plan Dropdowns (Already filtered by Backend for Priority Eligibility!) ---
   function populatePlanDropdowns(plans) {
-    if (!plans || !plans.length) return;
-    const optsHtml = plans
-      .map(
-        (p) =>
-          `<option value="${p.id}" data-price="${p.price}">${VP.escapeHtml(p.name)} — ${VP.escapeHtml(p.price_formatted)}</option>`
-      )
-      .join("");
+    const list = plans || [];
+    const optsHtml = list.length
+      ? list
+          .map(
+            (p) =>
+              `<option value="${p.id}" data-price="${p.price}">${VP.escapeHtml(p.name)} — ${VP.escapeHtml(p.price_formatted)}</option>`
+          )
+          .join("")
+      : `<option value="">Hiện không có gói vé khả dụng</option>`;
     ["home-pass-plan-select", "auto-topup-plan", "manual-topup-plan"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
@@ -174,6 +176,19 @@
         }
       }
     });
+  }
+
+  function renderPriorityCategorySelect(categories) {
+    if (!categories || !categories.length) return;
+    const sel = document.getElementById("prio-type");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = categories
+      .map((c) => `<option value="${VP.escapeHtml(c.code)}">${VP.escapeHtml(c.name)}</option>`)
+      .join("");
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
   }
 
   function syncManualPlanAmount() {
@@ -255,6 +270,9 @@
     const { user, wallet, card, active_pass, pass_plans, system, recent_usage, recent_topups, notifications, unread_notifications } = snap;
 
     populatePlanDropdowns(pass_plans || []);
+    if (snap.priority_categories) {
+      renderPriorityCategorySelect(snap.priority_categories);
+    }
 
     document.getElementById("ui-user-fullname").textContent = user.full_name;
     document.getElementById("ui-card-holder").textContent = user.full_name;
@@ -1099,6 +1117,9 @@
   async function loadPriorityRegistrations() {
     try {
       const res = await VP.api("/api/user/priority");
+      if (res.categories) {
+        renderPriorityCategorySelect(res.categories);
+      }
       const el = document.getElementById("ui-priority-req-list");
       if (!res.requests.length) {
         el.innerHTML = "";
@@ -1255,9 +1276,9 @@
       const payload = JSON.parse(ev.data);
       VP.toast(
         payload.status === "APPROVED"
-          ? "Hồ sơ Đối tượng Ưu tiên của bạn đã được Admin phê duyệt! Đã mở khóa gói Vé Tháng HSSV."
-          : "Hồ sơ Đối tượng Ưu tiên đã có kết quả xét duyệt mới.",
-        payload.status === "APPROVED" ? "success" : "warning"
+          ? `Đã kích hoạt diện ưu tiên (${payload.priority_label || payload.priority_type}) và cập nhật các gói Vé Tháng tương ứng!`
+          : "Trạng thái Đối tượng Ưu tiên của bạn vừa được cập nhật.",
+        payload.status === "APPROVED" ? "success" : "info"
       );
       refreshDashboard();
       if (state.activeView === "account") loadPriorityRegistrations();

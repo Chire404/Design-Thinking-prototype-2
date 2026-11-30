@@ -61,6 +61,7 @@
     }
     if (sec === "passes") loadAdminPassesSection();
     if (sec === "users") {
+      loadAdminPriorityCategories();
       loadAdminPriorityRequests();
       loadAdminUsers();
     }
@@ -604,9 +605,129 @@
   });
 
   // =========================================================================
-  // 4. USER MANAGEMENT & PRIORITY PASSENGER VERIFICATION
+  // 4. USER MANAGEMENT, DYNAMIC PRIORITY CATEGORIES & CSV BULK UPDATE
   // =========================================================================
   let cachedPriorityRequests = [];
+  let cachedPriorityCategories = [];
+
+  function renderPlanTargetPriorityCheckboxes(selectedCodes = []) {
+    const box = document.getElementById("pp-target-priorities-list");
+    if (!box) return;
+    const selSet = new Set((selectedCodes || []).map((c) => String(c).toUpperCase()));
+    if (!cachedPriorityCategories.length) {
+      box.innerHTML = `<span class="adm-muted">Chưa có danh mục đối tượng ưu tiên.</span>`;
+      return;
+    }
+    box.innerHTML = cachedPriorityCategories
+      .map(
+        (c) => `
+        <label class="toggle-chip" style="color:#0F172A;background:#fff;padding:5px 10px;border:1px solid #CBD5E1;border-radius:8px;">
+          <input type="checkbox" class="chk-pp-target-prio" value="${VP.escapeHtml(c.code)}" ${selSet.has(c.code.toUpperCase()) ? "checked" : ""} />
+          <span><strong>${VP.escapeHtml(c.code)}</strong> — ${VP.escapeHtml(c.name)}</span>
+        </label>`
+      )
+      .join("");
+  }
+
+  async function loadAdminPriorityCategories() {
+    try {
+      const data = await VP.api("/api/admin/priority-categories");
+      cachedPriorityCategories = data.categories || [];
+      renderPlanTargetPriorityCheckboxes(
+        Array.from(document.querySelectorAll(".chk-pp-target-prio:checked")).map((el) => el.value)
+      );
+
+      const listEl = document.getElementById("admin-priority-categories-list");
+      if (!listEl) return;
+      if (!cachedPriorityCategories.length) {
+        listEl.innerHTML = `<div class="adm-muted">Chưa có nhóm đối tượng ưu tiên nào.</div>`;
+        return;
+      }
+      listEl.innerHTML = cachedPriorityCategories
+        .map((c) => {
+          const isCore = c.code === "STUDENT" || c.code === "STAFF";
+          return `
+            <div class="feed-item">
+              <div>
+                <strong>${VP.escapeHtml(c.name)}</strong> <span class="mono">(${VP.escapeHtml(c.code)})</span>
+                ${c.user_selectable ? `<span class="badge badge--ACTIVE" style="margin-left:4px;">User tự ĐK</span>` : `<span class="badge badge--UNMATCHED" style="margin-left:4px;">Chỉ Admin gán</span>`}
+                <div class="adm-muted">${VP.escapeHtml(c.description || "Không có mô tả")} &bull; ${c.approved_users_count || 0} User &bull; ${c.linked_plans_count || 0} Gói vé</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="badge badge--${c.is_active ? "ACTIVE" : "FAILED"}">${c.is_active ? "Hoạt động" : "Tạm ẩn"}</span>
+                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" data-edit-pcat='${VP.escapeHtml(JSON.stringify(c))}'>Sửa</button>
+                ${!isCore ? `<button type="button" class="adm-btn adm-btn--danger adm-btn--sm" data-del-pcat="${c.id}" data-code="${VP.escapeHtml(c.code)}">Xóa</button>` : ""}
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      listEl.querySelectorAll("[data-edit-pcat]").forEach((btn) => {
+        btn.onclick = () => {
+          const c = JSON.parse(btn.dataset.editPcat);
+          document.getElementById("pc-id").value = c.id;
+          document.getElementById("pc-code").value = c.code;
+          document.getElementById("pc-name").value = c.name;
+          document.getElementById("pc-desc").value = c.description || "";
+          document.getElementById("pc-active").checked = Boolean(c.is_active);
+          document.getElementById("pc-selectable").checked = Boolean(c.user_selectable);
+        };
+      });
+
+      listEl.querySelectorAll("[data-del-pcat]").forEach((btn) => {
+        btn.onclick = async () => {
+          if (!confirm(`Xóa nhóm đối tượng ưu tiên "${btn.dataset.code}"?`)) return;
+          try {
+            await VP.api(`/api/admin/priority-categories/${btn.dataset.delPcat}`, { method: "DELETE" });
+            VP.toast(`Đã xóa nhóm đối tượng ${btn.dataset.code}.`, "success");
+            loadAdminPriorityCategories();
+          } catch (err) {
+            VP.toast(err.message, "danger");
+          }
+        };
+      });
+    } catch (err) {
+      VP.toast(err.message, "danger");
+    }
+  }
+
+  const pcForm = document.getElementById("form-priority-category");
+  if (pcForm) {
+    pcForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const idVal = document.getElementById("pc-id").value;
+        await VP.api("/api/admin/priority-categories", {
+          method: "POST",
+          body: {
+            id: idVal ? Number(idVal) : null,
+            code: document.getElementById("pc-code").value.trim().toUpperCase(),
+            name: document.getElementById("pc-name").value.trim(),
+            description: document.getElementById("pc-desc").value.trim(),
+            is_active: document.getElementById("pc-active").checked ? 1 : 0,
+            user_selectable: document.getElementById("pc-selectable").checked ? 1 : 0,
+          },
+        });
+        VP.toast("Đã lưu cấu hình Đối tượng Ưu tiên!", "success");
+        document.getElementById("btn-reset-pc-form").click();
+        loadAdminPriorityCategories();
+      } catch (err) {
+        VP.toast(err.message, "danger");
+      }
+    });
+  }
+
+  const btnResetPc = document.getElementById("btn-reset-pc-form");
+  if (btnResetPc) {
+    btnResetPc.onclick = () => {
+      document.getElementById("form-priority-category").reset();
+      document.getElementById("pc-id").value = "";
+      document.getElementById("pc-active").checked = true;
+      document.getElementById("pc-selectable").checked = true;
+    };
+  }
+  const btnRefreshPc = document.getElementById("btn-refresh-pc-list");
+  if (btnRefreshPc) btnRefreshPc.onclick = loadAdminPriorityCategories;
 
   async function refreshPendingPriorityBadge() {
     try {
@@ -816,9 +937,129 @@
 
   document.getElementById("btn-search-users").onclick = loadAdminUsers;
 
+  // --- Export Users CSV & Bulk Update Priority via CSV ---
+  const btnExportUsersCsv = document.getElementById("btn-export-users-csv");
+  if (btnExportUsersCsv) {
+    btnExportUsersCsv.onclick = async () => {
+      const search = document.getElementById("filter-user-search").value.trim();
+      const status = document.getElementById("filter-user-status").value;
+      btnExportUsersCsv.disabled = true;
+      try {
+        const resp = await fetch(
+          `/api/admin/users/export?search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}`,
+          { method: "GET", credentials: "same-origin" }
+        );
+        if (!resp.ok) throw new Error("Không thể xuất file CSV danh sách User.");
+        const blob = await resp.blob();
+        const disp = resp.headers.get("Content-Disposition") || "";
+        const m = /filename="([^"]+)"/i.exec(disp);
+        const filename = m ? m[1] : "velopass_users.csv";
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        VP.toast("Đã xuất file CSV danh sách User!", "success");
+      } catch (err) {
+        VP.toast(err.message, "danger");
+      } finally {
+        btnExportUsersCsv.disabled = false;
+      }
+    };
+  }
+
+  const btnToggleBulkPrio = document.getElementById("btn-toggle-bulk-prio-csv");
+  if (btnToggleBulkPrio) {
+    btnToggleBulkPrio.onclick = () => {
+      const p = document.getElementById("bulk-prio-csv-panel");
+      if (p) p.style.display = p.style.display === "none" ? "block" : "none";
+    };
+  }
+
+  const btnSampleUserCsv = document.getElementById("btn-download-sample-user-csv");
+  if (btnSampleUserCsv) {
+    btnSampleUserCsv.onclick = () => {
+      const sample =
+        "\uFEFFusername,priority_type,priority_status,priority_card_code,priority_org\r\n" +
+        "nguyenvana,STAFF,APPROVED,NV001,Phòng Vận Hành VeloPass\r\n" +
+        "ChauLenBar,STUDENT,APPROVED,SV202601,ĐH Bách Khoa\r\n";
+      const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "velopass_bulk_priority_template.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    };
+  }
+
+  const formBulkUserCsv = document.getElementById("form-bulk-user-priority-csv");
+  if (formBulkUserCsv) {
+    formBulkUserCsv.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInp = document.getElementById("bulk-prio-file-input");
+      const textInp = document.getElementById("bulk-prio-text-input");
+      const resBox = document.getElementById("bulk-prio-result-box");
+      try {
+        let res;
+        if (fileInp.files && fileInp.files.length > 0) {
+          const fd = new FormData();
+          fd.append("file", fileInp.files[0]);
+          res = await VP.api("/api/admin/users/bulk-priority-csv", { method: "POST", body: fd });
+          fileInp.value = "";
+        } else {
+          const txt = textInp.value.trim();
+          if (!txt) {
+            return VP.toast("Hãy chọn file .csv hoặc dán nội dung CSV cần cập nhật.", "warning");
+          }
+          res = await VP.api("/api/admin/users/bulk-priority-csv", {
+            method: "POST",
+            body: { content: txt },
+          });
+          textInp.value = "";
+        }
+
+        if (resBox) {
+          resBox.style.display = "block";
+          resBox.className = `adm-alert ${res.error_count > 0 ? "adm-alert--info" : "adm-alert--success"}`;
+          const errHtml =
+            res.errors && res.errors.length
+              ? `<ul style="margin:6px 0 0 18px;padding:0;">${res.errors
+                  .map((er) => `<li>Dòng ${er.line}: ${VP.escapeHtml(er.identifier || "")} — ${VP.escapeHtml(er.error)}</li>`)
+                  .join("")}</ul>`
+              : "";
+          resBox.innerHTML = `<strong>Kết quả Bulk Update:</strong> Đọc ${res.total_rows} dòng &bull; Đã cập nhật <strong>${res.updated_count}</strong> User &bull; Giữ nguyên ${res.unchanged_count} &bull; Lỗi ${res.error_count}.${errHtml}`;
+        }
+        VP.toast(`Đã cập nhật đối tượng ưu tiên cho ${res.updated_count} User!`, "success");
+        loadAdminUsers();
+        loadAdminPriorityCategories();
+      } catch (err) {
+        VP.toast(err.message, "danger");
+      }
+    });
+  }
+
   async function openUserDetailModal(userId) {
     try {
+      if (!cachedPriorityCategories.length) {
+        await loadAdminPriorityCategories();
+      }
       const d = await VP.api(`/api/admin/users/${userId}`);
+      const curPrioType = (d.user.priority_type || "NONE").toUpperCase();
+      const curPrioStatus = (d.user.priority_status || "NONE").toUpperCase();
+      const prioOpts = [
+        `<option value="NONE" ${curPrioType === "NONE" ? "selected" : ""}>NONE — Phổ thông (Không ưu tiên)</option>`,
+        ...cachedPriorityCategories.map(
+          (c) =>
+            `<option value="${VP.escapeHtml(c.code)}" ${curPrioType === c.code.toUpperCase() ? "selected" : ""}>${VP.escapeHtml(c.code)} — ${VP.escapeHtml(c.name)}</option>`
+        ),
+      ].join("");
+
       document.getElementById("ud-title").textContent = `Hồ Sơ: ${d.user.full_name} (@${d.user.username})`;
       document.getElementById("ud-body").innerHTML = `
         <div class="adm-grid-2" style="margin-bottom:14px;">
@@ -837,6 +1078,22 @@
             <div><strong>QR khả dụng:</strong> ${d.card.qr_enabled ? "Có" : "Không"}</div>
           </div>
         </div>
+
+        <form id="form-ud-priority" style="padding:12px;border:1px solid #CBD5E1;background:#FAFCFF;border-radius:12px;margin-bottom:14px;">
+          <strong>Điều chỉnh Đối Tượng Ưu Tiên trực tiếp cho User</strong>
+          <div class="filter-bar" style="margin-top:8px;">
+            <select id="ud-prio-type" class="adm-select">${prioOpts}</select>
+            <select id="ud-prio-status" class="adm-select">
+              <option value="APPROVED" ${curPrioStatus === "APPROVED" ? "selected" : ""}>APPROVED (Đã duyệt)</option>
+              <option value="PENDING" ${curPrioStatus === "PENDING" ? "selected" : ""}>PENDING (Chờ duyệt)</option>
+              <option value="REJECTED" ${curPrioStatus === "REJECTED" ? "selected" : ""}>REJECTED (Từ chối)</option>
+              <option value="NONE" ${curPrioStatus === "NONE" ? "selected" : ""}>NONE</option>
+            </select>
+            <input type="text" id="ud-prio-code" class="adm-input" placeholder="Mã thẻ HSSV/STAFF" value="${VP.escapeHtml(d.user.priority_card_code || "")}" />
+            <input type="text" id="ud-prio-org" class="adm-input" placeholder="Trường / Đơn vị" value="${VP.escapeHtml(d.user.priority_org || "")}" />
+            <button type="submit" class="adm-btn adm-btn--emerald adm-btn--sm">Lưu Đối Tượng</button>
+          </div>
+        </form>
 
         <form id="form-ud-adjust" style="padding:12px;border:1px solid #E2E8F0;border-radius:12px;margin-bottom:14px;">
           <strong>Điều chỉnh số dư đối soát (Có lưu Sổ cái &amp; Audit Log)</strong>
@@ -874,6 +1131,27 @@
           </div>
         </div>
       `;
+
+      document.getElementById("form-ud-priority").onsubmit = async (ev) => {
+        ev.preventDefault();
+        try {
+          await VP.api(`/api/admin/users/${userId}/priority`, {
+            method: "PUT",
+            body: {
+              priority_type: document.getElementById("ud-prio-type").value,
+              priority_status: document.getElementById("ud-prio-status").value,
+              priority_card_code: document.getElementById("ud-prio-code").value.trim(),
+              priority_org: document.getElementById("ud-prio-org").value.trim(),
+            },
+          });
+          VP.toast("Đã cập nhật đối tượng ưu tiên cho hành khách!", "success");
+          openUserDetailModal(userId);
+          loadAdminUsers();
+          loadAdminPriorityCategories();
+        } catch (err) {
+          VP.toast(err.message, "danger");
+        }
+      };
 
       document.getElementById("form-ud-adjust").onsubmit = async (ev) => {
         ev.preventDefault();
@@ -1355,10 +1633,20 @@
   });
 
   // =========================================================================
-  // 10. PROTOTYPE 2 — MONTHLY PASS MANAGEMENT
+  // 10. PROTOTYPE 2 — MONTHLY PASS MANAGEMENT (WITH PRIORITY AUDIENCE TARGETING)
   // =========================================================================
+  function syncPassAudienceVisibility() {
+    const modeEl = document.getElementById("pp-audience-mode");
+    const wrap = document.getElementById("pp-target-priorities-wrap");
+    if (modeEl && wrap) {
+      wrap.style.display = modeEl.value === "PRIORITY_ONLY" ? "block" : "none";
+    }
+  }
+  const audModeSelect = document.getElementById("pp-audience-mode");
+  if (audModeSelect) audModeSelect.onchange = syncPassAudienceVisibility;
+
   async function loadAdminPassesSection() {
-    await Promise.all([loadAdminPassPlans(), loadAdminSubscriberPasses()]);
+    await Promise.all([loadAdminPriorityCategories(), loadAdminPassPlans(), loadAdminSubscriberPasses()]);
   }
 
   async function loadAdminPassPlans() {
@@ -1366,20 +1654,28 @@
       const data = await VP.api("/api/admin/pass-plans");
       const el = document.getElementById("admin-pass-plans-list");
       el.innerHTML = data.plans
-        .map(
-          (p) => `
+        .map((p) => {
+          const audBadgeCls =
+            p.audience_mode === "PRIORITY_ONLY"
+              ? "badge--PRIORITY_LOCK"
+              : p.audience_mode === "STANDARD_ONLY"
+              ? "badge--PROCESSING"
+              : "badge--ACTIVE";
+          return `
           <div class="feed-item">
             <div>
               <strong>${VP.escapeHtml(p.name)}</strong> <span class="mono">(${VP.escapeHtml(p.code)})</span>
-              ${p.requires_priority ? `<span class="badge badge--PRIORITY_LOCK" style="margin-left:6px;">&#128274; Chỉ Ưu Tiên / HSSV</span>` : ""}
-              <div class="adm-muted">${VP.escapeHtml(p.price_formatted)} &bull; ${p.duration_days} ngày &bull; ${p.max_trips ? p.max_trips + " lượt" : "Không giới hạn lượt"}</div>
+              <div style="margin-top:3px;">
+                <span class="badge ${audBadgeCls}">${VP.escapeHtml(p.audience_label || p.audience_mode)}</span>
+              </div>
+              <div class="adm-muted" style="margin-top:3px;">${VP.escapeHtml(p.price_formatted)} &bull; ${p.duration_days} ngày &bull; ${p.max_trips ? p.max_trips + " lượt" : "Không giới hạn lượt"}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
               <span class="badge badge--${p.is_active ? "ACTIVE" : "FAILED"}">${p.is_active ? "Mở bán" : "Ẩn"}</span>
               <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" data-edit-plan='${VP.escapeHtml(JSON.stringify(p))}'>Sửa</button>
             </div>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
 
       el.querySelectorAll("[data-edit-plan]").forEach((btn) => {
@@ -1394,8 +1690,12 @@
           document.getElementById("pp-max-trips").value = p.max_trips || "";
           document.getElementById("pp-active").value = String(p.is_active ? 1 : 0);
           document.getElementById("pp-desc").value = p.description || "";
-          const reqPrioEl = document.getElementById("pp-requires-priority");
-          if (reqPrioEl) reqPrioEl.checked = Boolean(p.requires_priority);
+          const modeEl = document.getElementById("pp-audience-mode");
+          if (modeEl) {
+            modeEl.value = p.audience_mode || (p.requires_priority ? "PRIORITY_ONLY" : "ALL");
+          }
+          renderPlanTargetPriorityCheckboxes(p.target_priority_types || []);
+          syncPassAudienceVisibility();
         };
       });
     } catch (err) {
@@ -1406,14 +1706,21 @@
   document.getElementById("btn-reset-pp-form").onclick = () => {
     document.getElementById("form-pass-plan").reset();
     document.getElementById("pp-id").value = "";
-    const reqPrioEl = document.getElementById("pp-requires-priority");
-    if (reqPrioEl) reqPrioEl.checked = false;
+    const modeEl = document.getElementById("pp-audience-mode");
+    if (modeEl) modeEl.value = "ALL";
+    renderPlanTargetPriorityCheckboxes([]);
+    syncPassAudienceVisibility();
   };
 
   document.getElementById("form-pass-plan").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       const idVal = document.getElementById("pp-id").value;
+      const audMode = document.getElementById("pp-audience-mode")?.value || "ALL";
+      const targetTypes =
+        audMode === "PRIORITY_ONLY"
+          ? Array.from(document.querySelectorAll(".chk-pp-target-prio:checked")).map((c) => c.value)
+          : [];
       await VP.api("/api/admin/pass-plans", {
         method: "POST",
         body: {
@@ -1425,11 +1732,12 @@
           duration_days: Number(document.getElementById("pp-days").value),
           max_trips: document.getElementById("pp-max-trips").value || null,
           is_active: Number(document.getElementById("pp-active").value),
-          requires_priority: document.getElementById("pp-requires-priority")?.checked ? 1 : 0,
+          audience_mode: audMode,
+          target_priority_types: targetTypes,
           description: document.getElementById("pp-desc").value.trim(),
         },
       });
-      VP.toast("Đã lưu gói Vé Tháng!", "success");
+      VP.toast("Đã lưu gói Vé Tháng và cấu hình đối tượng áp dụng!", "success");
       document.getElementById("btn-reset-pp-form").click();
       loadAdminPassPlans();
     } catch (err) {

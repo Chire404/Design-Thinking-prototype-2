@@ -10,11 +10,16 @@ from backend.database import read_db, rows_to_dicts
 from backend.routes import api_success, client_ip, require_admin
 from backend.services.admin_service import (
     admin_adjust_wallet_balance,
+    admin_bulk_update_user_priority_csv,
+    admin_delete_priority_category,
     admin_review_priority_request,
+    admin_update_single_user_priority,
+    admin_upsert_priority_category,
     get_admin_dashboard_metrics,
     get_admin_user_detail,
     get_bank_settings,
     get_system_configuration,
+    list_admin_priority_categories,
     list_admin_topups,
     list_admin_transactions,
     list_audit_logs,
@@ -41,7 +46,11 @@ from backend.services.pass_service import (
 )
 from backend.services.topup_service import admin_confirm_topup, admin_reject_topup
 from backend.services import AppError
-from backend.utils.exporters import export_transactions_csv, export_transactions_xlsx
+from backend.utils.exporters import (
+    export_transactions_csv,
+    export_transactions_xlsx,
+    export_users_csv,
+)
 from backend.utils.formatters import format_vnd, utc_now
 from backend.utils.realtime import realtime_broker
 
@@ -63,6 +72,89 @@ def users_list():
     status = request.args.get("status", "")
     users = list_users_for_admin(search=search, status_filter=status)
     return api_success({"users": users})
+
+
+@admin_bp.get("/users/export")
+@require_admin
+def users_export_csv():
+    search = request.args.get("search", "")
+    status = request.args.get("status", "")
+    users = list_users_for_admin(search=search, status_filter=status)
+    payload = export_users_csv(users)
+    stamp = utc_now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        payload,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="velopass_users_{stamp}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@admin_bp.post("/users/bulk-priority-csv")
+@require_admin
+def users_bulk_priority_csv():
+    csv_text = ""
+    if request.files and "file" in request.files:
+        raw = request.files["file"].read()
+        csv_text = raw.decode("utf-8-sig", errors="replace")
+    else:
+        body = request.get_json(silent=True) or {}
+        csv_text = str(body.get("content") or "")
+
+    res = admin_bulk_update_user_priority_csv(
+        admin_id=int(g.auth["user_id"]),
+        csv_text=csv_text,
+        ip_address=client_ip(),
+    )
+    msg = (
+        f"Đã xử lý {res['total_rows']} dòng CSV: cập nhật {res['updated_count']} User, "
+        f"giữ nguyên {res['unchanged_count']}, lỗi {res['error_count']}."
+    )
+    return api_success(res, msg)
+
+
+@admin_bp.put("/users/<int:user_id>/priority")
+@require_admin
+def put_single_user_priority(user_id: int):
+    body = request.get_json(silent=True) or {}
+    res = admin_update_single_user_priority(
+        admin_id=int(g.auth["user_id"]),
+        target_user_id=user_id,
+        payload=body,
+        ip_address=client_ip(),
+    )
+    return api_success(res, "Đã cập nhật đối tượng ưu tiên cho người dùng.")
+
+
+@admin_bp.get("/priority-categories")
+@require_admin
+def priority_categories_list():
+    return api_success({"categories": list_admin_priority_categories()})
+
+
+@admin_bp.post("/priority-categories")
+@require_admin
+def save_priority_category():
+    body = request.get_json(silent=True) or {}
+    saved = admin_upsert_priority_category(
+        admin_id=int(g.auth["user_id"]),
+        payload=body,
+        ip_address=client_ip(),
+    )
+    return api_success({"category": saved}, "Đã lưu cấu hình Đối tượng Ưu tiên.")
+
+
+@admin_bp.delete("/priority-categories/<int:cat_id>")
+@require_admin
+def remove_priority_category(cat_id: int):
+    res = admin_delete_priority_category(
+        admin_id=int(g.auth["user_id"]),
+        category_id=cat_id,
+        ip_address=client_ip(),
+    )
+    return api_success(res, "Đã xóa nhóm Đối tượng Ưu tiên.")
 
 
 @admin_bp.get("/priority-requests")

@@ -687,12 +687,13 @@ def scan_and_deduct_qr(
                     if n_low:
                         post_commit_user_events.append((user_id, "notification", n_low))
 
-            from backend.services.card_wallet_service import PRIORITY_LABELS
+            from backend.services.card_wallet_service import get_priority_labels_map
 
+            labels_map = get_priority_labels_map(conn)
             u_plate = user["vehicle_plate"] if "vehicle_plate" in user.keys() else ""
             u_prio_status = user["priority_status"] if "priority_status" in user.keys() else "NONE"
-            u_prio_type = user["priority_type"] if "priority_type" in user.keys() else "NONE"
-            u_prio_label = PRIORITY_LABELS.get(u_prio_type, "Phổ thông") if u_prio_status == "APPROVED" else None
+            u_prio_type = (user["priority_type"] if "priority_type" in user.keys() else "NONE").upper()
+            u_prio_label = labels_map.get(u_prio_type, u_prio_type) if (u_prio_status == "APPROVED" and u_prio_type != "NONE") else None
 
             amt_fmt = "0 VNĐ (Vé Tháng)" if payment_method == "MONTHLY_PASS" else f"-{format_vnd(effective_amount)}"
             result_payload = {

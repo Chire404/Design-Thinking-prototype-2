@@ -159,31 +159,55 @@ def run_migrations(db_path: Path | str | None = None) -> list[str]:
             """,
             (now,),
         )
-        # Prototype 2 Defaults: Monthly Pass Plans & Bank Reconciliation Settings
+        # Prototype 2 Defaults: Dynamic Priority Categories, Monthly Pass Plans & Bank Sync
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO priority_categories (
+                code, name, description, is_active, user_selectable, created_at, updated_at
+            ) VALUES
+            (
+                'STUDENT', 'Học sinh / Sinh viên (HSSV)',
+                'Dành cho Học sinh, Sinh viên có thẻ HSSV hoặc ảnh chụp Portal trường học.',
+                1, 1, ?, ?
+            ),
+            (
+                'STAFF', 'Cán bộ / Nhân viên (STAFF)',
+                'Dành cho Cán bộ, Nhân viên nội bộ có thẻ nhân viên hoặc xác nhận đơn vị.',
+                1, 1, ?, ?
+            );
+            """,
+            (now, now, now, now),
+        )
         conn.execute(
             """
             INSERT OR IGNORE INTO pass_plans (
-                id, code, name, description, price, duration_days, max_trips, badge_text, is_active, requires_priority, created_at, updated_at
+                code, name, description, price, duration_days, max_trips,
+                badge_text, is_active, requires_priority, audience_mode, target_priority_types,
+                created_at, updated_at
             ) VALUES
             (
-                1, 'MONTHLY_STANDARD', 'Vé Tháng Tiêu Chuẩn (30 Ngày)',
+                'MONTHLY_STANDARD', 'Vé Tháng Tiêu Chuẩn (30 Ngày)',
                 'Đi lại không giới hạn số lượt quét QR trong 30 ngày liên tục. Tiết kiệm tối ưu cho người đi làm hằng ngày.',
-                100000, 30, NULL, 'KHÔNG GIỚI HẠN LƯỢT', 1, 0, ?, ?
+                100000, 30, NULL, 'KHÔNG GIỚI HẠN LƯỢT', 1, 0, 'STANDARD_ONLY', '[]', ?, ?
             ),
             (
-                2, 'MONTHLY_STUDENT', 'Vé Tháng Ưu Đãi HSSV (30 Ngày)',
-                'Gói vé tháng ưu đãi dành riêng cho đối tượng HSSV / Ưu tiên đã xác minh — quét cổng 0 VNĐ không giới hạn lượt.',
-                60000, 30, NULL, 'ƯU ĐÃI ĐỐI TƯỢNG ƯU TIÊN', 1, 1, ?, ?
+                'MONTHLY_STUDENT', 'Vé Tháng Ưu Đãi HSSV (30 Ngày)',
+                'Gói vé tháng ưu đãi dành riêng cho Học sinh / Sinh viên (HSSV) đã xác minh — quét cổng 0 VNĐ không giới hạn lượt.',
+                60000, 30, NULL, 'ƯU ĐÃI HSSV', 1, 1, 'PRIORITY_ONLY', '["STUDENT"]', ?, ?
             ),
             (
-                3, 'WEEKLY_COMMUTER', 'Vé Tuần Linh Hoạt (7 Ngày)',
+                'WEEKLY_COMMUTER', 'Vé Tuần Linh Hoạt (7 Ngày)',
                 'Trọn gói 7 ngày di chuyển không giới hạn số lần quét cổng.',
-                30000, 7, NULL, 'GÓI 7 NGÀY', 1, 0, ?, ?
+                30000, 7, NULL, 'GÓI 7 NGÀY', 1, 0, 'ALL', '[]', ?, ?
+            ),
+            (
+                'STAFF_UNLIMITED', 'Vé Năm Tiêu Chuẩn STAFF (365 Ngày)',
+                'Gói vé năm dành riêng cho Cán bộ / Nhân viên (STAFF) đã xác minh — hiệu lực 365 ngày không giới hạn lượt.',
+                1000, 365, NULL, 'KHÔNG GIỚI HẠN LƯỢT', 1, 1, 'PRIORITY_ONLY', '["STAFF"]', ?, ?
             );
             """,
-            (now, now, now, now, now, now),
+            (now, now, now, now, now, now, now, now),
         )
-        conn.execute("UPDATE pass_plans SET requires_priority = 1 WHERE code = 'MONTHLY_STUDENT';")
         conn.execute(
             """
             INSERT OR IGNORE INTO bank_sync_settings (

@@ -575,7 +575,7 @@ def test_p2_08_vehicle_plate_mandatory_priority_proof_upload_and_student_pass_ga
     assert scan_res["payment_method"] == "MONTHLY_PASS"
     assert scan_res["amount"] == 0
     assert scan_res["vehicle_plate"] == "59-X3 686.88"
-    assert scan_res["priority_label"] == "Học sinh / Sinh viên"
+    assert "Học sinh / Sinh viên" in scan_res["priority_label"]
 
 
 def test_p2_09_admin_ledger_export_csv_and_xlsx_and_clean_ui_labels(app):
@@ -757,3 +757,164 @@ def test_p2_10_sepay_v2_base_url_normalization_decimal_amounts_and_native_webhoo
     assert wh_json["success"] is True
     assert wh_json["data"]["auto_approved"] == 1
     assert u_client.get("/api/user/balance", headers=u_auth).get_json()["data"]["wallet"]["balance"] == 80000
+
+
+def test_p2_11_dynamic_priority_categories_mutual_plan_hiding_and_user_csv_bulk_update(app):
+    u_norm_client, tok_norm, _, _ = register_and_login_user(app, "u_normal", "unorm@example.com", "Người Dùng Thường")
+    u_hssv_client, tok_hssv, _, _ = register_and_login_user(app, "u_hssv", "uhssv@example.com", "Sinh Viên Bách Khoa")
+    u_staff_client, tok_staff, _, _ = register_and_login_user(app, "u_staff", "ustaff@example.com", "Nhân Viên Nội Bộ")
+    adm_client, adm_token, _, _ = login_admin(app)
+
+    norm_auth = {"Authorization": f"Bearer {tok_norm}"}
+    hssv_auth = {"Authorization": f"Bearer {tok_hssv}"}
+    staff_auth = {"Authorization": f"Bearer {tok_staff}"}
+    adm_auth = {"Authorization": f"Bearer {adm_token}"}
+
+    # 1. Verify User priority options ONLY contain STUDENT (HSSV) & STAFF; SENIOR/DISABLED/CONTRIBUTOR removed!
+    prio_info = u_norm_client.get("/api/user/priority", headers=norm_auth).get_json()["data"]
+    cat_codes = [c["code"] for c in prio_info["categories"]]
+    assert cat_codes == ["STUDENT", "STAFF"]
+
+    app_html = u_norm_client.get("/app").get_data(as_text=True)
+    assert 'value="SENIOR"' not in app_html
+    assert 'value="DISABLED"' not in app_html
+    assert 'value="CONTRIBUTOR"' not in app_html
+
+    fake_img = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    rejected_old = u_norm_client.post(
+        "/api/user/priority",
+        headers=norm_auth,
+        json={
+            "priority_type": "SENIOR",
+            "id_card_code": "CCCD123456",
+            "organization_name": "Phường 1",
+            "proof_image_data": fake_img,
+        },
+    )
+    assert rejected_old.status_code == 400
+    assert rejected_old.get_json()["error"]["code"] == "INVALID_PRIORITY_TYPE"
+
+    # 2. Export Users CSV & Bulk Update u_hssv -> STUDENT and u_staff -> STAFF via CSV!
+    exp_csv = adm_client.get("/api/admin/users/export", headers=adm_auth)
+    assert exp_csv.status_code == 200
+    assert exp_csv.data.startswith(b"\xef\xbb\xbf")
+    csv_lines = exp_csv.data.decode("utf-8-sig").splitlines()
+    assert "username,full_name,email" in csv_lines[0]
+
+    bulk_csv = (
+        "username,priority_type,priority_card_code,priority_org\n"
+        "u_hssv,HSSV,SV2026999,ĐH Bách Khoa\n"
+        "u_staff,STAFF,NV2026001,Khối Vận Hành\n"
+    )
+    bulk_res = adm_client.post(
+        "/api/admin/users/bulk-priority-csv",
+        headers=adm_auth,
+        json={"content": bulk_csv},
+    )
+    assert bulk_res.status_code == 200
+    b_data = bulk_res.get_json()["data"]
+    assert b_data["updated_count"] == 2
+    assert b_data["error_count"] == 0
+
+    # 3. Verify STRICT Mutual Plan Visibility & Backend Purchase Protection across Normal / HSSV / STAFF!
+    all_admin_plans = {
+        p["code"]: p for p in adm_client.get("/api/admin/pass-plans", headers=adm_auth).get_json()["data"]["plans"]
+    }
+    assert {"MONTHLY_STANDARD", "MONTHLY_STUDENT", "STAFF_UNLIMITED", "WEEKLY_COMMUTER"}.issubset(all_admin_plans.keys())
+
+    # 3a. Normal User: sees MONTHLY_STANDARD & WEEKLY_COMMUTER; hides MONTHLY_STUDENT & STAFF_UNLIMITED
+    norm_codes = {p["code"] for p in u_norm_client.get("/api/passes/my", headers=norm_auth).get_json()["data"]["plans"]}
+    assert "MONTHLY_STANDARD" in norm_codes
+    assert "MONTHLY_STUDENT" not in norm_codes
+    assert "STAFF_UNLIMITED" not in norm_codes
+
+    # 3b. Approved HSSV (STUDENT):
+    #     - HIDES MONTHLY_STANDARD (Vé Tháng Tiêu Chuẩn)
+    #     - HIDES STAFF_UNLIMITED (Vé Năm Tiêu Chuẩn STAFF (365 Ngày))
+    #     - SHOWS MONTHLY_STUDENT (Vé Tháng Ưu Đãi HSSV)
+    hssv_codes = {p["code"] for p in u_hssv_client.get("/api/passes/my", headers=hssv_auth).get_json()["data"]["plans"]}
+    assert "MONTHLY_STUDENT" in hssv_codes
+    assert "MONTHLY_STANDARD" not in hssv_codes
+    assert "STAFF_UNLIMITED" not in hssv_codes
+
+    # Backend also blocks HSSV from buying MONTHLY_STANDARD or STAFF_UNLIMITED directly
+    assert (
+        u_hssv_client.post(
+            "/api/passes/purchase",
+            headers=hssv_auth,
+            json={"plan_id": all_admin_plans["MONTHLY_STANDARD"]["id"]},
+        ).status_code
+        == 403
+    )
+    assert (
+        u_hssv_client.post(
+            "/api/passes/purchase",
+            headers=hssv_auth,
+            json={"plan_id": all_admin_plans["STAFF_UNLIMITED"]["id"]},
+        ).status_code
+        == 403
+    )
+
+    # 3c. Approved STAFF:
+    #     - HIDES MONTHLY_STANDARD (Vé Tháng Tiêu Chuẩn)
+    #     - HIDES MONTHLY_STUDENT (Vé Tháng Ưu Đãi HSSV)
+    #     - SHOWS STAFF_UNLIMITED (Vé Năm Tiêu Chuẩn STAFF (365 Ngày))
+    staff_codes = {p["code"] for p in u_staff_client.get("/api/passes/my", headers=staff_auth).get_json()["data"]["plans"]}
+    assert "STAFF_UNLIMITED" in staff_codes
+    assert "MONTHLY_STANDARD" not in staff_codes
+    assert "MONTHLY_STUDENT" not in staff_codes
+
+    assert (
+        u_staff_client.post(
+            "/api/passes/purchase",
+            headers=staff_auth,
+            json={"plan_id": all_admin_plans["MONTHLY_STUDENT"]["id"]},
+        ).status_code
+        == 403
+    )
+
+    # 4. Admin creates a brand-new Priority Category ('LECTURER') & assigns a dedicated Monthly Pass to it!
+    new_cat = adm_client.post(
+        "/api/admin/priority-categories",
+        headers=adm_auth,
+        json={
+            "code": "LECTURER",
+            "name": "Giảng viên thỉnh giảng",
+            "description": "Thẻ giảng viên các trường đối tác",
+            "is_active": 1,
+            "user_selectable": 1,
+        },
+    )
+    assert new_cat.status_code == 200
+
+    lec_plan = adm_client.post(
+        "/api/admin/pass-plans",
+        headers=adm_auth,
+        json={
+            "code": "MONTHLY_LECTURER",
+            "name": "Vé Tháng Giảng Viên (30 Ngày)",
+            "badge_text": "ƯU ĐÃI GIẢNG VIÊN",
+            "price": 45000,
+            "duration_days": 30,
+            "is_active": 1,
+            "audience_mode": "PRIORITY_ONLY",
+            "target_priority_types": ["LECTURER"],
+            "description": "Dành riêng cho Giảng viên",
+        },
+    )
+    assert lec_plan.status_code == 200
+
+    # Assign u_normal -> LECTURER via CSV bulk update and verify MONTHLY_LECTURER unlocks exclusively!
+    adm_client.post(
+        "/api/admin/users/bulk-priority-csv",
+        headers=adm_auth,
+        json={"content": "username,priority_type\nu_normal,LECTURER\n"},
+    )
+    lec_codes = {p["code"] for p in u_norm_client.get("/api/passes/my", headers=norm_auth).get_json()["data"]["plans"]}
+    assert "MONTHLY_LECTURER" in lec_codes
+    assert "MONTHLY_STANDARD" not in lec_codes
+    assert "MONTHLY_STUDENT" not in lec_codes
+    assert "STAFF_UNLIMITED" not in lec_codes

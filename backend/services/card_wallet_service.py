@@ -124,12 +124,43 @@ def emit_user_realtime_update(user_id: int, event_type: str, payload: dict) -> N
 
 PRIORITY_LABELS = {
     "NONE": "Phổ thông",
-    "STUDENT": "Học sinh / Sinh viên",
-    "SENIOR": "Người cao tuổi (>= 60 tuổi)",
-    "DISABLED": "Người khuyết tật",
-    "CONTRIBUTOR": "Người có công",
-    "STAFF": "Cán bộ / Nhân viên nội bộ",
+    "STUDENT": "Học sinh / Sinh viên (HSSV)",
+    "STAFF": "Cán bộ / Nhân viên (STAFF)",
 }
+
+
+def get_priority_labels_map(conn: sqlite3.Connection | None = None) -> dict[str, str]:
+    """Return mapping of priority `code -> display_name` merged with dynamic `priority_categories`."""
+    labels = dict(PRIORITY_LABELS)
+    if conn is not None:
+        try:
+            for r in conn.execute("SELECT code, name FROM priority_categories").fetchall():
+                labels[str(r["code"]).upper()] = str(r["name"])
+        except sqlite3.OperationalError:
+            pass
+    else:
+        with read_db() as db_conn:
+            try:
+                for r in db_conn.execute("SELECT code, name FROM priority_categories").fetchall():
+                    labels[str(r["code"]).upper()] = str(r["name"])
+            except sqlite3.OperationalError:
+                pass
+    return labels
+
+
+def list_priority_categories(include_inactive: bool = False, only_user_selectable: bool = False) -> list[dict]:
+    """Return configured Priority Passenger categories."""
+    with read_db() as conn:
+        clauses: list[str] = []
+        if not include_inactive:
+            clauses.append("is_active = 1")
+        if only_user_selectable:
+            clauses.append("user_selectable = 1")
+        sql = "SELECT * FROM priority_categories"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id ASC"
+        return rows_to_dicts(conn.execute(sql).fetchall())
 
 
 def get_user_wallet_and_card_snapshot(user_id: int) -> dict:
@@ -150,7 +181,9 @@ def get_user_wallet_and_card_snapshot(user_id: int) -> dict:
         )
         if not user:
             raise AppError("USER_NOT_FOUND", "Không tìm thấy tài khoản.", 404)
-        user["priority_label"] = PRIORITY_LABELS.get(user.get("priority_type") or "NONE", "Phổ thông")
+        labels_map = get_priority_labels_map(conn)
+        p_code = (user.get("priority_type") or "NONE").upper()
+        user["priority_label"] = labels_map.get(p_code, p_code if p_code != "NONE" else "Phổ thông")
 
         wallet = row_to_dict(conn.execute("SELECT * FROM wallets WHERE user_id = ?", (user_id,)).fetchone())
         card = row_to_dict(conn.execute("SELECT * FROM virtual_cards WHERE user_id = ?", (user_id,)).fetchone())
@@ -239,6 +272,7 @@ def get_user_wallet_and_card_snapshot(user_id: int) -> dict:
         "card": card,
         "active_pass": active_pass,
         "pass_plans": list_pass_plans(include_inactive=False, user_id=user_id),
+        "priority_categories": list_priority_categories(include_inactive=False, only_user_selectable=True),
         "bank_auto_sync": {
             "auto_reconcile_enabled": bool(int(sync_cfg.get("auto_reconcile_enabled", 1))),
             "background_poll_enabled": bool(int(sync_cfg.get("background_poll_enabled", 0))),

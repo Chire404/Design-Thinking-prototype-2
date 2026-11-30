@@ -9,7 +9,11 @@ from flask import Blueprint, Response, g, request, stream_with_context
 from backend.database import atomic_transaction, read_db, rows_to_dicts
 from backend.routes import api_success, require_auth
 from backend.services import AppError
-from backend.services.card_wallet_service import PRIORITY_LABELS, get_user_wallet_and_card_snapshot
+from backend.services.card_wallet_service import (
+    get_priority_labels_map,
+    get_user_wallet_and_card_snapshot,
+    list_priority_categories,
+)
 from backend.utils.formatters import format_vnd, utc_now_iso
 from backend.utils.realtime import realtime_broker
 
@@ -214,6 +218,7 @@ def get_my_priority_registrations():
     user_id = int(g.auth["user_id"])
     snap = get_user_wallet_and_card_snapshot(user_id)
     with read_db() as conn:
+        labels_map = get_priority_labels_map(conn)
         rows = rows_to_dicts(
             conn.execute(
                 "SELECT id, priority_type, id_card_code, organization_name, proof_note, status, admin_note, created_at, reviewed_at FROM priority_requests WHERE user_id = ? ORDER BY id DESC LIMIT 15",
@@ -221,8 +226,14 @@ def get_my_priority_registrations():
             ).fetchall()
         )
     for r in rows:
-        r["priority_label"] = PRIORITY_LABELS.get(r["priority_type"], r["priority_type"])
-    return api_success({"user": snap["user"], "requests": rows})
+        r["priority_label"] = labels_map.get(r["priority_type"], r["priority_type"])
+    return api_success(
+        {
+            "user": snap["user"],
+            "requests": rows,
+            "categories": list_priority_categories(include_inactive=False, only_user_selectable=True),
+        }
+    )
 
 
 @user_bp.post("/api/user/priority")
@@ -230,9 +241,21 @@ def get_my_priority_registrations():
 def submit_priority_registration():
     body = request.get_json(silent=True) or {}
     p_type = str(body.get("priority_type") or "").strip().upper()
-    valid_types = ("STUDENT", "SENIOR", "DISABLED", "CONTRIBUTOR", "STAFF")
-    if p_type not in valid_types:
-        raise AppError("INVALID_PRIORITY_TYPE", "Vui lòng chọn nhóm đối tượng ưu tiên hợp lệ.", 400)
+    if p_type == "HSSV":
+        p_type = "STUDENT"
+
+    with read_db() as conn:
+        cat_row = conn.execute(
+            "SELECT code, name FROM priority_categories WHERE code = ? AND is_active = 1 AND user_selectable = 1",
+            (p_type,),
+        ).fetchone()
+    if not cat_row:
+        raise AppError(
+            "INVALID_PRIORITY_TYPE",
+            "Nhóm đối tượng ưu tiên không hợp lệ hoặc hiện không mở đăng ký.",
+            400,
+        )
+    cat_label = str(cat_row["name"])
 
     id_card_code = str(body.get("id_card_code") or "").strip()[:50]
     org_name = str(body.get("organization_name") or "").strip()[:120]
@@ -292,10 +315,10 @@ def submit_priority_registration():
 
     realtime_broker.publish_to_admins(
         "priority_submitted",
-        {"request_id": req_id, "user_id": user_id, "priority_type": p_type, "label": PRIORITY_LABELS[p_type]},
+        {"request_id": req_id, "user_id": user_id, "priority_type": p_type, "label": cat_label},
     )
     return api_success(
-        {"id": req_id, "status": "PENDING", "priority_type": p_type, "priority_label": PRIORITY_LABELS[p_type]},
+        {"id": req_id, "status": "PENDING", "priority_type": p_type, "priority_label": cat_label},
         "Đã gửi hồ sơ đăng ký đối tượng ưu tiên! Quản trị viên sẽ kiểm tra và phê duyệt.",
         201,
     )

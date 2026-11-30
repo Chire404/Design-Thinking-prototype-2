@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import timedelta
 
@@ -12,6 +14,7 @@ from backend.services.card_wallet_service import (
     compute_card_status,
     create_notification_in_tx,
     emit_user_realtime_update,
+    get_priority_labels_map,
     get_system_settings_in_tx,
     sync_card_status_in_tx,
 )
@@ -236,13 +239,15 @@ def list_users_for_admin(search: str = "", status_filter: str = "") -> list[dict
             sql += " AND u.status = ?"
             params.append(status_filter)
 
-        sql += " ORDER BY u.id DESC LIMIT 200"
+        sql += " ORDER BY u.id DESC LIMIT 5000"
         rows = rows_to_dicts(conn.execute(sql, params).fetchall())
+        labels_map = get_priority_labels_map(conn)
 
     for r in rows:
         eff_status = "SUSPENDED" if r["wallet_status"] == "LOCKED" else r["status"]
         r["has_active_pass"] = bool(r["has_active_pass"])
-        r["priority_label"] = PRIORITY_LABELS.get(r.get("priority_type") or "NONE", "Phổ thông")
+        p_code = (r.get("priority_type") or "NONE").upper()
+        r["priority_label"] = labels_map.get(p_code, p_code if p_code != "NONE" else "Phổ thông")
         r["card_status"] = compute_card_status(
             eff_status, int(r["balance"]), fare, has_active_pass=r["has_active_pass"]
         )
@@ -272,7 +277,9 @@ def get_admin_user_detail(target_user_id: int) -> dict:
         )
         if not user:
             raise AppError("USER_NOT_FOUND", "Không tìm thấy người dùng.", 404)
-        user["priority_label"] = PRIORITY_LABELS.get(user.get("priority_type") or "NONE", "Phổ thông")
+        labels_map = get_priority_labels_map(conn)
+        p_code = (user.get("priority_type") or "NONE").upper()
+        user["priority_label"] = labels_map.get(p_code, p_code if p_code != "NONE" else "Phổ thông")
 
         wallet = row_to_dict(conn.execute("SELECT * FROM wallets WHERE user_id = ?", (target_user_id,)).fetchone())
         card = row_to_dict(conn.execute("SELECT * FROM virtual_cards WHERE user_id = ?", (target_user_id,)).fetchone())
@@ -945,6 +952,7 @@ def resolve_support_request(admin_id: int, request_id: int, status: str, admin_n
 
 def list_priority_requests_for_admin(status_filter: str = "") -> list[dict]:
     with read_db() as conn:
+        labels_map = get_priority_labels_map(conn)
         sql = """
             SELECT pr.*, u.username, u.full_name AS user_name, u.email, u.vehicle_plate, vc.card_number
             FROM priority_requests pr
@@ -959,7 +967,7 @@ def list_priority_requests_for_admin(status_filter: str = "") -> list[dict]:
         sql += " ORDER BY pr.id DESC LIMIT 150"
         rows = rows_to_dicts(conn.execute(sql, params).fetchall())
     for r in rows:
-        r["priority_label"] = PRIORITY_LABELS.get(r["priority_type"], r["priority_type"])
+        r["priority_label"] = labels_map.get(r["priority_type"], r["priority_type"])
     return rows
 
 
@@ -970,8 +978,6 @@ def admin_review_priority_request(
     admin_note: str = "",
     ip_address: str = "",
 ) -> dict:
-    from datetime import timedelta
-
     now_dt = utc_now()
     now_iso = utc_now_iso()
     new_status = "APPROVED" if approve else "REJECTED"
@@ -987,7 +993,8 @@ def admin_review_priority_request(
             raise AppError("ALREADY_REVIEWED", f"Hồ sơ này đã được xử lý ({req['status']}).", 409)
 
         uid = int(req["user_id"])
-        p_label = PRIORITY_LABELS.get(req["priority_type"], req["priority_type"])
+        labels_map = get_priority_labels_map(conn)
+        p_label = labels_map.get(req["priority_type"], req["priority_type"])
 
         conn.execute(
             """
@@ -1056,3 +1063,408 @@ def admin_review_priority_request(
         emit_user_realtime_update(uid, ev, data)
 
     return {"id": request_id, "status": new_status, "priority_type": req["priority_type"]}
+
+
+# --- DYNAMIC PRIORITY CATEGORIES MANAGEMENT & USER PRIORITY CSV BULK UPDATE ---
+
+
+def list_admin_priority_categories() -> list[dict]:
+    with read_db() as conn:
+        cats = rows_to_dicts(conn.execute("SELECT * FROM priority_categories ORDER BY id ASC").fetchall())
+        user_counts = {
+            str(r["priority_type"]).upper(): int(r["cnt"])
+            for r in conn.execute(
+                "SELECT priority_type, COUNT(*) AS cnt FROM users WHERE role = 'USER' AND priority_status = 'APPROVED' GROUP BY priority_type"
+            ).fetchall()
+        }
+        plans = rows_to_dicts(conn.execute("SELECT audience_mode, target_priority_types FROM pass_plans").fetchall())
+
+    from backend.services.pass_service import parse_target_priority_types
+
+    for c in cats:
+        code = str(c["code"]).upper()
+        c["approved_users_count"] = user_counts.get(code, 0)
+        linked = 0
+        for p in plans:
+            if str(p.get("audience_mode") or "").upper() == "PRIORITY_ONLY":
+                targets = parse_target_priority_types(p.get("target_priority_types"))
+                if not targets or code in targets:
+                    linked += 1
+        c["linked_plans_count"] = linked
+    return cats
+
+
+def admin_upsert_priority_category(admin_id: int, payload: dict, ip_address: str = "") -> dict:
+    cat_id = payload.get("id")
+    raw_code = str(payload.get("code") or "").strip().upper()
+    code = "".join(ch for ch in raw_code if ch.isalnum() or ch == "_")[:32]
+    if code == "HSSV":
+        code = "STUDENT"
+    name = str(payload.get("name") or "").strip()[:100]
+    description = str(payload.get("description") or "").strip()[:300]
+    is_active = 1 if payload.get("is_active", True) in (True, 1, "1", "true") else 0
+    user_selectable = 1 if payload.get("user_selectable", True) in (True, 1, "1", "true") else 0
+
+    if len(code) < 2 or code == "NONE":
+        raise AppError("INVALID_CATEGORY_CODE", "Mã đối tượng ưu tiên (>=2 ký tự, khác NONE) không hợp lệ.", 400)
+    if len(name) < 2:
+        raise AppError("INVALID_CATEGORY_NAME", "Tên hiển thị đối tượng ưu tiên phải từ 2 ký tự trở lên.", 400)
+
+    now_iso = utc_now_iso()
+    with atomic_transaction() as conn:
+        if cat_id:
+            existing = conn.execute("SELECT * FROM priority_categories WHERE id = ?", (int(cat_id),)).fetchone()
+            if not existing:
+                raise AppError("CATEGORY_NOT_FOUND", "Không tìm thấy đối tượng ưu tiên.", 404)
+            old_code = str(existing["code"]).upper()
+            # Keep code immutable if users already hold old_code and Admin changed code, or cascade cleanly
+            if code != old_code:
+                dup = conn.execute("SELECT 1 FROM priority_categories WHERE code = ? AND id != ?", (code, int(cat_id))).fetchone()
+                if dup:
+                    raise AppError("DUPLICATE_CATEGORY_CODE", f"Mã đối tượng '{code}' đã tồn tại.", 409)
+                conn.execute("UPDATE users SET priority_type = ? WHERE priority_type = ?", (code, old_code))
+                conn.execute("UPDATE priority_requests SET priority_type = ? WHERE priority_type = ?", (code, old_code))
+
+            conn.execute(
+                """
+                UPDATE priority_categories
+                SET code = ?, name = ?, description = ?, is_active = ?, user_selectable = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (code, name, description, is_active, user_selectable, now_iso, int(cat_id)),
+            )
+            target_id = int(cat_id)
+            action = "UPDATE_PRIORITY_CATEGORY"
+        else:
+            dup = conn.execute("SELECT 1 FROM priority_categories WHERE code = ?", (code,)).fetchone()
+            if dup:
+                raise AppError("DUPLICATE_CATEGORY_CODE", f"Mã đối tượng '{code}' đã tồn tại.", 409)
+            cur = conn.execute(
+                """
+                INSERT INTO priority_categories (code, name, description, is_active, user_selectable, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (code, name, description, is_active, user_selectable, now_iso, now_iso),
+            )
+            target_id = int(cur.lastrowid)
+            action = "CREATE_PRIORITY_CATEGORY"
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (admin_id, action, target_type, target_id, metadata_json, ip_address, created_at)
+            VALUES (?, ?, 'PRIORITY_CATEGORY', ?, ?, ?, ?)
+            """,
+            (
+                admin_id,
+                action,
+                str(target_id),
+                json.dumps(
+                    {
+                        "code": code,
+                        "name": name,
+                        "is_active": is_active,
+                        "user_selectable": user_selectable,
+                    },
+                    ensure_ascii=False,
+                ),
+                ip_address[:64],
+                now_iso,
+            ),
+        )
+        saved = row_to_dict(conn.execute("SELECT * FROM priority_categories WHERE id = ?", (target_id,)).fetchone())
+    return saved
+
+
+def admin_delete_priority_category(admin_id: int, category_id: int, ip_address: str = "") -> dict:
+    now_iso = utc_now_iso()
+    with atomic_transaction() as conn:
+        cat = conn.execute("SELECT * FROM priority_categories WHERE id = ?", (int(category_id),)).fetchone()
+        if not cat:
+            raise AppError("CATEGORY_NOT_FOUND", "Không tìm thấy đối tượng ưu tiên.", 404)
+        code = str(cat["code"]).upper()
+        if code in ("STUDENT", "STAFF"):
+            raise AppError(
+                "CORE_CATEGORY_PROTECTED",
+                f"Nhóm '{code}' là đối tượng mặc định hệ thống. Bạn có thể bấm Sửa để đổi tên hoặc tạm ẩn thay vì xóa.",
+                400,
+            )
+        in_use = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE priority_type = ?", (code,)).fetchone()["cnt"]
+        if int(in_use) > 0:
+            raise AppError(
+                "CATEGORY_IN_USE",
+                f"Đang có {in_use} người dùng thuộc nhóm '{code}'. Hãy chuyển đối tượng của họ hoặc tạm ẩn nhóm này.",
+                409,
+            )
+        conn.execute("DELETE FROM priority_categories WHERE id = ?", (int(category_id),))
+        conn.execute(
+            """
+            INSERT INTO audit_logs (admin_id, action, target_type, target_id, metadata_json, ip_address, created_at)
+            VALUES (?, 'DELETE_PRIORITY_CATEGORY', 'PRIORITY_CATEGORY', ?, ?, ?, ?)
+            """,
+            (
+                admin_id,
+                str(category_id),
+                json.dumps({"code": code, "name": cat["name"]}, ensure_ascii=False),
+                ip_address[:64],
+                now_iso,
+            ),
+        )
+    return {"deleted_id": int(category_id), "code": code}
+
+
+def _normalize_priority_code_input(raw_type: str) -> str:
+    val = (raw_type or "").strip().upper()
+    if val in ("", "NONE", "NORMAL", "STANDARD", "PHỔ THÔNG", "PHO THONG", "0", "NULL"):
+        return "NONE"
+    if val in ("HSSV", "SINH VIÊN", "SINH VIEN", "HOC SINH"):
+        return "STUDENT"
+    return val
+
+
+def admin_update_single_user_priority(
+    admin_id: int,
+    target_user_id: int,
+    payload: dict,
+    ip_address: str = "",
+) -> dict:
+    p_type = _normalize_priority_code_input(str(payload.get("priority_type") or "NONE"))
+    raw_status = str(payload.get("priority_status") or "").strip().upper()
+    card_code = str(payload.get("priority_card_code") or "").strip()[:50]
+    org_name = str(payload.get("priority_org") or "").strip()[:120]
+
+    if p_type == "NONE":
+        p_status = "NONE"
+    else:
+        p_status = raw_status if raw_status in ("APPROVED", "PENDING", "REJECTED") else "APPROVED"
+
+    now_dt = utc_now()
+    now_iso = utc_now_iso()
+    expires_iso = (now_dt + timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if p_status == "APPROVED" else None
+
+    with atomic_transaction() as conn:
+        u = conn.execute("SELECT id, username, role FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not u or u["role"] != "USER":
+            raise AppError("USER_NOT_FOUND", "Không tìm thấy tài khoản hành khách.", 404)
+
+        if p_type != "NONE":
+            cat = conn.execute("SELECT code, name FROM priority_categories WHERE code = ?", (p_type,)).fetchone()
+            if not cat:
+                raise AppError("INVALID_PRIORITY_TYPE", f"Mã đối tượng ưu tiên '{p_type}' chưa được tạo.", 400)
+            p_label = str(cat["name"])
+        else:
+            p_label = "Phổ thông"
+
+        conn.execute(
+            """
+            UPDATE users
+            SET priority_type = ?, priority_status = ?, priority_card_code = ?,
+                priority_org = ?, priority_expires_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (p_type, p_status, card_code, org_name, expires_iso, now_iso, int(target_user_id)),
+        )
+        conn.execute(
+            """
+            INSERT INTO audit_logs (admin_id, action, target_type, target_id, metadata_json, ip_address, created_at)
+            VALUES (?, 'UPDATE_USER_PRIORITY', 'USER', ?, ?, ?, ?)
+            """,
+            (
+                admin_id,
+                str(target_user_id),
+                json.dumps(
+                    {
+                        "username": u["username"],
+                        "priority_type": p_type,
+                        "priority_status": p_status,
+                        "priority_card_code": card_code,
+                        "priority_org": org_name,
+                    },
+                    ensure_ascii=False,
+                ),
+                ip_address[:64],
+                now_iso,
+            ),
+        )
+
+    emit_user_realtime_update(
+        int(target_user_id),
+        "priority_updated",
+        {"status": p_status, "priority_type": p_type, "priority_label": p_label},
+    )
+    return {
+        "user_id": int(target_user_id),
+        "priority_type": p_type,
+        "priority_status": p_status,
+        "priority_label": p_label,
+    }
+
+
+def admin_bulk_update_user_priority_csv(admin_id: int, csv_text: str, ip_address: str = "") -> dict:
+    """Bulk-update users' Priority Passenger category & status from an uploaded/pasted CSV file."""
+    content = (csv_text or "").lstrip("\ufeff").strip()
+    if not content:
+        raise AppError("EMPTY_CSV", "File CSV trống. Vui lòng chọn file .csv hợp lệ.", 400)
+
+    first_line = content.splitlines()[0]
+    delimiter = ";" if (";" in first_line and "," not in first_line) else ","
+    reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
+    if not reader.fieldnames:
+        raise AppError("INVALID_CSV", "File CSV thiếu dòng tiêu đề cột (ví dụ: username,priority_type).", 400)
+
+    now_dt = utc_now()
+    now_iso = utc_now_iso()
+    default_exp_iso = (now_dt + timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    total_rows = 0
+    updated_count = 0
+    unchanged_count = 0
+    errors: list[dict] = []
+    post_events: list[tuple[int, str, dict]] = []
+
+    with atomic_transaction() as conn:
+        valid_cats = {
+            str(r["code"]).upper(): str(r["name"])
+            for r in conn.execute("SELECT code, name FROM priority_categories").fetchall()
+        }
+
+        for row_idx, raw_row in enumerate(reader, start=2):
+            if not raw_row or not any((v or "").strip() for v in raw_row.values()):
+                continue
+            total_rows += 1
+            row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw_row.items()}
+
+            uid_raw = row.get("user_id") or row.get("id") or ""
+            uname = row.get("username") or ""
+            email = row.get("email") or ""
+            card_num = row.get("card_number") or row.get("ma_the_dien_tu") or ""
+
+            if "priority_type" in row:
+                raw_prio = row["priority_type"]
+            elif "priority" in row:
+                raw_prio = row["priority"]
+            elif "doi_tuong" in row:
+                raw_prio = row["doi_tuong"]
+            elif "doi_tuong_uu_tien" in row:
+                raw_prio = row["doi_tuong_uu_tien"]
+            else:
+                errors.append({"line": row_idx, "error": "Thiếu cột priority_type (mã đối tượng ưu tiên)."})
+                continue
+
+            p_type = _normalize_priority_code_input(raw_prio)
+            if p_type != "NONE" and p_type not in valid_cats:
+                errors.append(
+                    {
+                        "line": row_idx,
+                        "identifier": uname or email or uid_raw,
+                        "error": f"Mã đối tượng '{p_type}' không tồn tại (hợp lệ: NONE, {', '.join(sorted(valid_cats))}).",
+                    }
+                )
+                continue
+
+            target = None
+            if uid_raw and uid_raw.isdigit():
+                target = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'USER'", (int(uid_raw),)).fetchone()
+            if not target and uname:
+                target = conn.execute("SELECT * FROM users WHERE username = ? AND role = 'USER'", (uname,)).fetchone()
+            if not target and email:
+                target = conn.execute("SELECT * FROM users WHERE email = ? AND role = 'USER'", (email,)).fetchone()
+            if not target and card_num:
+                target = conn.execute(
+                    """
+                    SELECT u.* FROM users u
+                    JOIN virtual_cards vc ON vc.user_id = u.id
+                    WHERE vc.card_number = ? AND u.role = 'USER'
+                    """,
+                    (card_num,),
+                ).fetchone()
+
+            if not target:
+                errors.append(
+                    {
+                        "line": row_idx,
+                        "identifier": uname or email or card_num or uid_raw or "(trống)",
+                        "error": "Không tìm thấy User khớp user_id / username / email / card_number.",
+                    }
+                )
+                continue
+
+            raw_st = (row.get("priority_status") or row.get("trang_thai_uu_tien") or "").upper()
+            if p_type == "NONE":
+                p_status = "NONE"
+            elif raw_st in ("PENDING", "REJECTED"):
+                p_status = raw_st
+            else:
+                # Default to APPROVED whenever a priority_type != NONE is assigned via Admin CSV!
+                p_status = "APPROVED"
+
+            new_card_code = (
+                row["priority_card_code"][:50]
+                if "priority_card_code" in row and row["priority_card_code"] != ""
+                else ("" if p_type == "NONE" else str(target["priority_card_code"] or ""))
+            )
+            new_org = (
+                row["priority_org"][:120]
+                if "priority_org" in row and row["priority_org"] != ""
+                else ("" if p_type == "NONE" else str(target["priority_org"] or ""))
+            )
+
+            if (
+                str(target["priority_type"] or "NONE").upper() == p_type
+                and str(target["priority_status"] or "NONE").upper() == p_status
+                and str(target["priority_card_code"] or "") == new_card_code
+                and str(target["priority_org"] or "") == new_org
+            ):
+                unchanged_count += 1
+                continue
+
+            exp_val = default_exp_iso if p_status == "APPROVED" else None
+            conn.execute(
+                """
+                UPDATE users
+                SET priority_type = ?, priority_status = ?, priority_card_code = ?,
+                    priority_org = ?, priority_expires_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (p_type, p_status, new_card_code, new_org, exp_val, now_iso, int(target["id"])),
+            )
+            updated_count += 1
+            p_label = valid_cats.get(p_type, "Phổ thông")
+            post_events.append(
+                (
+                    int(target["id"]),
+                    "priority_updated",
+                    {"status": p_status, "priority_type": p_type, "priority_label": p_label},
+                )
+            )
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (admin_id, action, target_type, target_id, metadata_json, ip_address, created_at)
+            VALUES (?, 'BULK_UPDATE_USER_PRIORITY', 'USERS_CSV', 'BULK', ?, ?, ?)
+            """,
+            (
+                admin_id,
+                json.dumps(
+                    {
+                        "total_rows": total_rows,
+                        "updated_count": updated_count,
+                        "unchanged_count": unchanged_count,
+                        "error_count": len(errors),
+                    },
+                    ensure_ascii=False,
+                ),
+                ip_address[:64],
+                now_iso,
+            ),
+        )
+
+    for uid, ev, data in post_events:
+        emit_user_realtime_update(uid, ev, data)
+
+    return {
+        "total_rows": total_rows,
+        "updated_count": updated_count,
+        "unchanged_count": unchanged_count,
+        "error_count": len(errors),
+        "errors": errors[:30],
+    }

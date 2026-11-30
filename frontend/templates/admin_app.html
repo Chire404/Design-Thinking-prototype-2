@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0B192C" />
   <title>{{ app_name }} Admin — Trung Tâm Điều Hành &amp; Kiểm Soát Thẻ Vé</title>
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=2.7" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=2.9" />
 </head>
 <body>
   <script>
@@ -495,10 +495,16 @@
                   <textarea id="pp-desc" class="adm-input" rows="2"></textarea>
                 </div>
                 <div class="adm-field">
-                  <label class="toggle-chip" style="color:#0F172A;font-weight:700;">
-                    <input type="checkbox" id="pp-requires-priority" />
-                    <span>Chỉ dành cho Đối tượng Ưu tiên đã duyệt (Ẩn với User thường)</span>
-                  </label>
+                  <label>Phạm vi đối tượng được hiển thị &amp; đăng ký gói vé này</label>
+                  <select id="pp-audience-mode" class="adm-select">
+                    <option value="ALL">Mọi hành khách (Phổ thông &amp; Mọi Đối tượng Ưu tiên)</option>
+                    <option value="STANDARD_ONLY">Chỉ người dùng Phổ thông (Tự động ẩn với người đã duyệt Ưu tiên)</option>
+                    <option value="PRIORITY_ONLY">Chỉ dành riêng cho Đối tượng Ưu tiên cụ thể</option>
+                  </select>
+                </div>
+                <div class="adm-field" id="pp-target-priorities-wrap" style="display:none;padding:12px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:10px;">
+                  <label style="margin-bottom:8px;">Chọn thể loại Đối tượng Ưu tiên áp dụng (để trống = mọi nhóm ưu tiên đã duyệt)</label>
+                  <div id="pp-target-priorities-list" style="display:flex;flex-wrap:wrap;gap:12px;"></div>
                 </div>
                 <div style="display:flex;gap:8px;">
                   <button type="submit" class="adm-btn adm-btn--primary">Lưu Gói Vé Tháng</button>
@@ -549,11 +555,60 @@
         <!-- SECTION 4: USER MANAGEMENT & PRIORITY VERIFICATION       -->
         <!-- ======================================================== -->
         <section class="adm-section" id="asec-users">
+          <!-- DYNAMIC PRIORITY CATEGORIES MANAGEMENT -->
+          <div class="adm-grid-2">
+            <div class="adm-panel">
+              <h2>Tạo &amp; Quản Lý Nhóm Đối Tượng Ưu Tiên</h2>
+              <p class="adm-muted" style="margin-bottom:12px;">
+                Mặc định gồm <strong>STUDENT (HSSV)</strong> và <strong>STAFF</strong>. Admin có thể tạo thêm hoặc chỉnh sửa các đối tượng ưu tiên để gắn với gói Vé Tháng riêng.
+              </p>
+              <form id="form-priority-category">
+                <input type="hidden" id="pc-id" />
+                <div class="adm-grid-2">
+                  <div class="adm-field">
+                    <label>Mã đối tượng (VD: STUDENT, STAFF, VIP_CORP)</label>
+                    <input type="text" id="pc-code" class="adm-input" placeholder="VD: LECTURER" required />
+                  </div>
+                  <div class="adm-field">
+                    <label>Tên hiển thị</label>
+                    <input type="text" id="pc-name" class="adm-input" placeholder="VD: Giảng viên / Chuyên gia" required />
+                  </div>
+                </div>
+                <div class="adm-field">
+                  <label>Mô tả điều kiện xác minh</label>
+                  <input type="text" id="pc-desc" class="adm-input" placeholder="VD: Yêu cầu thẻ giảng viên hoặc quyết định công tác" />
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:16px;margin-bottom:12px;font-size:0.84rem;">
+                  <label class="toggle-chip" style="color:#0F172A;">
+                    <input type="checkbox" id="pc-active" checked />
+                    <span>Đang kích hoạt</span>
+                  </label>
+                  <label class="toggle-chip" style="color:#0F172A;">
+                    <input type="checkbox" id="pc-selectable" checked />
+                    <span>Cho phép User chọn ở mục Đăng ký ưu tiên</span>
+                  </label>
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button type="submit" class="adm-btn adm-btn--primary adm-btn--sm">Lưu Đối Tượng Ưu Tiên</button>
+                  <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-reset-pc-form">Làm mới</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="adm-panel">
+              <div class="panel-head" style="margin-bottom:10px;">
+                <h2>Danh Sách Đối Tượng Ưu Tiên Hiện Có</h2>
+                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-pc-list">Làm mới</button>
+              </div>
+              <div id="admin-priority-categories-list" class="compact-feed"></div>
+            </div>
+          </div>
+
           <div class="adm-panel">
             <div class="panel-head">
               <div>
-                <h2>Xét Duyệt Hồ Sơ Đối Tượng Ưu Tiên (HSSV / Minh Chứng Ảnh)</h2>
-                <p class="adm-muted">Kiểm tra ảnh chụp Thẻ sinh viên / Portal trường học để mở khóa gói Vé Tháng Ưu Đãi HSSV</p>
+                <h2>Xét Duyệt Hồ Sơ Đăng Ký Đối Tượng Ưu Tiên (HSSV / STAFF)</h2>
+                <p class="adm-muted">Kiểm tra ảnh chụp minh chứng để kích hoạt đúng gói Vé Tháng / Vé Năm ưu tiên cho User</p>
               </div>
               <div class="filter-bar">
                 <select id="filter-priority-status" class="adm-select">
@@ -572,7 +627,7 @@
                     <th>#ID</th>
                     <th>Hành khách / Biển số</th>
                     <th>Nhóm ưu tiên &amp; Đơn vị</th>
-                    <th>Mã thẻ HSSV / CCCD</th>
+                    <th>Mã thẻ HSSV / STAFF</th>
                     <th>Ảnh minh chứng</th>
                     <th>Trạng thái</th>
                     <th>Thao tác xét duyệt</th>
@@ -585,16 +640,57 @@
 
           <div class="adm-panel">
             <div class="panel-head">
-              <h2>Quản Lý Hành Khách, Biển Số Xe &amp; Thẻ Điện Tử</h2>
-              <div class="filter-bar">
-                <select id="filter-user-status" class="adm-select">
-                  <option value="">Mọi trạng thái</option>
-                  <option value="ACTIVE">ACTIVE</option>
-                  <option value="SUSPENDED">SUSPENDED</option>
-                </select>
-                <input type="text" id="filter-user-search" class="adm-input" placeholder="Tên, email, biển số xe hoặc mã thẻ VP-..." />
-                <button type="button" class="adm-btn adm-btn--primary" id="btn-search-users">Tìm kiếm</button>
+              <div>
+                <h2>Quản Lý Hành Khách, Xuất CSV &amp; Bulk Update Đối Tượng Ưu Tiên</h2>
+                <p class="adm-muted">Xuất danh sách User ra <code>.csv</code> để chỉnh sửa cột <code>priority_type</code> (<code>NONE</code>, <code>STUDENT</code>, <code>STAFF</code>,...) rồi tải lên cập nhật hàng loạt</p>
               </div>
+              <div class="filter-bar">
+                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-export-users-csv">
+                  Xuất file User (.csv)
+                </button>
+                <button type="button" class="adm-btn adm-btn--emerald adm-btn--sm" id="btn-toggle-bulk-prio-csv">
+                  Bulk Update Đối Tượng Ưu Tiên (.csv)
+                </button>
+              </div>
+            </div>
+
+            <!-- COLLAPSIBLE BULK CSV PRIORITY UPDATE PANEL -->
+            <div id="bulk-prio-csv-panel" style="display:none;padding:16px;background:#F8FAFC;border:1.5px dashed #94A3B8;border-radius:14px;margin-bottom:16px;">
+              <div class="panel-head" style="margin-bottom:8px;">
+                <div>
+                  <strong style="font-size:0.95rem;">Cập Nhật Hàng Loạt Đối Tượng Ưu Tiên Cho User Qua File CSV</strong>
+                  <p class="adm-muted">
+                    Hỗ trợ tải trực tiếp file <code>.csv</code> vừa xuất (chỉnh cột <code>priority_type</code> thành <code>STUDENT</code>, <code>STAFF</code>, <code>NONE</code> hoặc mã mới) hoặc CSV tối giản <code>username,priority_type,priority_status,priority_card_code,priority_org</code>.
+                  </p>
+                </div>
+                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-download-sample-user-csv">
+                  Tải CSV mẫu
+                </button>
+              </div>
+              <form id="form-bulk-user-priority-csv">
+                <div class="adm-grid-2">
+                  <div class="adm-field">
+                    <label>Chọn file CSV (.csv)</label>
+                    <input type="file" id="bulk-prio-file-input" accept=".csv,text/csv" class="adm-input" />
+                  </div>
+                  <div class="adm-field">
+                    <label>Hoặc dán nhanh nội dung CSV</label>
+                    <textarea id="bulk-prio-text-input" class="adm-input" rows="3" placeholder="username,priority_type,priority_card_code,priority_org&#10;nguyenvana,STAFF,NV001,Phòng Vận Hành"></textarea>
+                  </div>
+                </div>
+                <button type="submit" class="adm-btn adm-btn--primary adm-btn--sm">Thực hiện Bulk Update CSV</button>
+              </form>
+              <div id="bulk-prio-result-box" class="adm-alert adm-alert--info" style="display:none;margin-top:10px;"></div>
+            </div>
+
+            <div class="filter-bar" style="margin-bottom:12px;">
+              <select id="filter-user-status" class="adm-select">
+                <option value="">Mọi trạng thái</option>
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="SUSPENDED">SUSPENDED</option>
+              </select>
+              <input type="text" id="filter-user-search" class="adm-input" placeholder="Tên, email, biển số xe hoặc mã thẻ VP-..." />
+              <button type="button" class="adm-btn adm-btn--primary" id="btn-search-users">Tìm kiếm</button>
             </div>
 
             <div class="table-wrap">
@@ -887,7 +983,7 @@
   </div>
 
   <script src="/static/vendor/jsQR.js"></script>
-  <script src="/static/js/api.js?v=2.8"></script>
-  <script src="/static/js/admin_app.js?v=2.8"></script>
+  <script src="/static/js/api.js?v=2.9"></script>
+  <script src="/static/js/admin_app.js?v=2.9"></script>
 </body>
 </html>

@@ -82,6 +82,49 @@ def export_transactions_csv(rows: list[dict]) -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
+USER_CSV_HEADERS = [
+    "user_id",
+    "username",
+    "full_name",
+    "email",
+    "phone",
+    "vehicle_plate",
+    "card_number",
+    "balance",
+    "status",
+    "priority_type",
+    "priority_status",
+    "priority_card_code",
+    "priority_org",
+]
+
+
+def export_users_csv(users: list[dict]) -> bytes:
+    """Export User list as UTF-8 BOM CSV ready for Excel viewing & round-trip Bulk Priority CSV import."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(USER_CSV_HEADERS)
+    for u in users:
+        writer.writerow(
+            [
+                int(u.get("id") or 0),
+                _csv_safe_text(u.get("username", "")),
+                _csv_safe_text(u.get("full_name", "")),
+                _csv_safe_text(u.get("email", "")),
+                _csv_safe_text(u.get("phone", "")),
+                _csv_safe_text(u.get("vehicle_plate", "")),
+                _csv_safe_text(u.get("card_number", "")),
+                int(u.get("balance") or 0),
+                _csv_safe_text(u.get("status", "ACTIVE")),
+                _csv_safe_text(u.get("priority_type") or "NONE"),
+                _csv_safe_text(u.get("priority_status") or "NONE"),
+                _csv_safe_text(u.get("priority_card_code", "")),
+                _csv_safe_text(u.get("priority_org", "")),
+            ]
+        )
+    return buf.getvalue().encode("utf-8-sig")
+
+
 def _cell_str(ref: str, value: object, style_idx: int = 0) -> str:
     txt = xml_escape(_clean_xml_text(value))
     return f'<c r="{ref}" t="inlineStr" s="{style_idx}"><is><t xml:space="preserve">{txt}</t></is></c>'

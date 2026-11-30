@@ -21,7 +21,7 @@ def get_system_settings_in_tx(conn: sqlite3.Connection) -> dict:
     if row is None:
         return {
             "fare_amount": 4000,
-            "qr_ttl_seconds": 90,
+            "qr_ttl_seconds": 5,
             "low_balance_threshold": 20000,
             "topup_min_amount": 4000,
             "topup_max_amount": 10000000,

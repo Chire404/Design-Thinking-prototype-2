@@ -155,7 +155,7 @@ def run_migrations(db_path: Path | str | None = None) -> list[str]:
                 id, fare_amount, qr_ttl_seconds, low_balance_threshold,
                 topup_min_amount, topup_max_amount, topup_expiry_minutes,
                 notifications_enabled, updated_at
-            ) VALUES (1, 4000, 90, 20000, 4000, 10000000, 30, 1, ?);
+            ) VALUES (1, 4000, 5, 20000, 4000, 10000000, 30, 1, ?);
             """,
             (now,),
         )

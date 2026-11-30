@@ -808,8 +808,8 @@ def update_system_configuration(admin_id: int, payload: dict, ip_address: str = 
         low_bal = int(payload.get("low_balance_threshold", current["low_balance_threshold"]))
         notif_enabled = 1 if payload.get("notifications_enabled", current["notifications_enabled"]) in (True, 1, "1", "true") else 0
 
-        if not (15 <= qr_ttl <= 600):
-            raise AppError("INVALID_TTL", "Thời hạn token QR phải từ 15 đến 600 giây.", 400)
+        if not (5 <= qr_ttl <= 600):
+            raise AppError("INVALID_TTL", "Thời hạn token QR phải từ 5 đến 600 giây.", 400)
         if low_bal < 0:
             raise AppError("INVALID_THRESHOLD", "Ngưỡng cảnh báo số dư thấp không hợp lệ.", 400)
 

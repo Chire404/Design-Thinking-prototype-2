@@ -39,7 +39,10 @@ def _issue_qr_token_in_tx(
     mode = "MONTHLY" if str(ticket_mode or "").upper() == "MONTHLY" else "SINGLE"
     now_dt = utc_now()
     now_iso = utc_now_iso()
-    expires_dt = now_dt + timedelta(seconds=ttl_seconds)
+    # Add a 1-second network jitter grace when using short (<=10s) auto-reset cycles
+    # while returning the exact ttl_seconds (e.g. 5s) so the UI rotates strictly every 5s.
+    effective_expiry_seconds = ttl_seconds + 1 if ttl_seconds <= 10 else ttl_seconds
+    expires_dt = now_dt + timedelta(seconds=effective_expiry_seconds)
     expires_iso = expires_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     conn.execute(
@@ -244,7 +247,8 @@ def get_current_qr_status(user_id: int, qr_hmac_secret: str, issue_if_missing: b
 
     remaining_seconds = 0
     if active_row:
-        remaining_seconds = max(0, int((parse_iso(active_row["expires_at"]) - now_dt).total_seconds()))
+        raw_rem = max(0, int((parse_iso(active_row["expires_at"]) - now_dt).total_seconds()))
+        remaining_seconds = min(int(settings["qr_ttl_seconds"]), raw_rem)
 
     return {
         "card_number": card["card_number"],
@@ -414,6 +418,17 @@ def scan_and_deduct_qr(
             qr_ticket_mode = qr_row["ticket_mode"] if "ticket_mode" in qr_row.keys() else "SINGLE"
 
             if qr_row["status"] == "USED" or qr_row["used_at"] is not None:
+                prev_tx = conn.execute(
+                    """
+                    SELECT transaction_code, created_at, amount, payment_method
+                    FROM usage_transactions
+                    WHERE qr_token_id = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (qr_row["id"],),
+                ).fetchone()
+                used_at_val = qr_row["used_at"] or (prev_tx["created_at"] if prev_tx else None)
+                prev_tx_code = prev_tx["transaction_code"] if prev_tx else None
                 _record_failed_scan(
                     conn,
                     admin_id=admin_id,
@@ -421,10 +436,21 @@ def scan_and_deduct_qr(
                     card_number=card_number,
                     balance_before=balance_before,
                     error_code="QR_ALREADY_USED",
-                    message="Mã QR này đã được quét sử dụng trước đó.",
+                    message="Mã QR này đã được quét sử dụng trước đó (Báo trùng mã).",
                     idempotency_key=idem_key,
                 )
-                rejected = AppError("QR_ALREADY_USED", "Mã QR này đã được sử dụng. Không thể quét lại.", 409)
+                rejected = AppError(
+                    "QR_ALREADY_USED",
+                    "Mã QR này đã được sử dụng trước đó. Không thể quét lại!",
+                    409,
+                    {
+                        "already_used": True,
+                        "user_name": user["full_name"],
+                        "card_number": card_number,
+                        "used_at": used_at_val,
+                        "previous_transaction_code": prev_tx_code,
+                    },
+                )
             elif qr_row["status"] == "REVOKED":
                 _record_failed_scan(
                     conn,
@@ -433,10 +459,14 @@ def scan_and_deduct_qr(
                     card_number=card_number,
                     balance_before=balance_before,
                     error_code="EXPIRED_QR",
-                    message="Mã QR cũ đã bị thu hồi do thẻ đã làm mới mã QR.",
+                    message=f"Mã QR cũ đã bị thu hồi do thẻ đã tự động làm mới sau {ttl} giây.",
                     idempotency_key=idem_key,
                 )
-                rejected = AppError("EXPIRED_QR", "Mã QR đã hết hiệu lực (đã có mã QR mới).", 400)
+                rejected = AppError(
+                    "EXPIRED_QR",
+                    f"Mã QR đã hết hiệu lực (mã tự động đổi mới mỗi {ttl} giây). Vui lòng quét mã mới nhất!",
+                    400,
+                )
             elif qr_row["status"] == "EXPIRED" or parse_iso(qr_row["expires_at"]) <= now_dt:
                 conn.execute(
                     "UPDATE qr_tokens SET status = 'EXPIRED' WHERE id = ? AND status = 'ACTIVE'",
@@ -449,10 +479,14 @@ def scan_and_deduct_qr(
                     card_number=card_number,
                     balance_before=balance_before,
                     error_code="EXPIRED_QR",
-                    message="Mã QR đã hết thời hạn hiệu lực.",
+                    message=f"Mã QR đã hết thời hạn hiệu lực ({ttl} giây).",
                     idempotency_key=idem_key,
                 )
-                rejected = AppError("EXPIRED_QR", "Mã QR đã hết hạn. Vui lòng yêu cầu hành khách mở lại thẻ.", 400)
+                rejected = AppError(
+                    "EXPIRED_QR",
+                    f"Mã QR đã hết hạn ({ttl} giây). Vui lòng quét mã QR mới trên màn hình hành khách!",
+                    400,
+                )
             elif user["status"] == "SUSPENDED" or wallet["status"] == "LOCKED":
                 conn.execute("UPDATE qr_tokens SET status = 'REVOKED' WHERE id = ?", (qr_row["id"],))
                 conn.execute(

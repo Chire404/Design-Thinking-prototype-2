@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0B192C" />
   <title>{{ app_name }} Admin — Trung Tâm Điều Hành &amp; Kiểm Soát Thẻ Vé</title>
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=2.10" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=2.11" />
 </head>
 <body>
   <script>
@@ -871,8 +871,8 @@
                     <input type="number" id="ss-fare" class="adm-input" min="1000" step="500" required />
                   </div>
                   <div class="adm-field">
-                    <label>Thời hạn hiệu lực QR động (giây)</label>
-                    <input type="number" id="ss-ttl" class="adm-input" min="15" max="600" required />
+                    <label>Thời hạn tự động reset QR động (giây)</label>
+                    <input type="number" id="ss-ttl" class="adm-input" min="5" max="600" required />
                   </div>
                 </div>
                 <div class="adm-grid-2">
@@ -983,7 +983,7 @@
   </div>
 
   <script src="/static/vendor/jsQR.js"></script>
-  <script src="/static/js/api.js?v=2.10"></script>
-  <script src="/static/js/admin_app.js?v=2.10"></script>
+  <script src="/static/js/api.js?v=2.11"></script>
+  <script src="/static/js/admin_app.js?v=2.11"></script>
 </body>
 </html>

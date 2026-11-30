@@ -971,3 +971,65 @@ def test_p2_12_qr_single_use_no_silent_auto_reissue_and_anti_passback_cooldown(a
     scan2_ok = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr2["qr_token"]})
     assert scan2_ok.status_code == 200
     assert scan2_ok.get_json()["data"]["balance_after"] == 12000
+
+
+def test_p2_13_qr_auto_reset_5s_and_admin_duplicate_used_qr_details(app):
+    _, tok_u, _, _ = register_and_login_user(app, "qr5s_user", "qr5s@example.com", "Lê Năm Giây")
+    _, adm_token, _, _ = login_admin(app)
+    client = app.test_client()
+    u_auth = {"Authorization": f"Bearer {tok_u}"}
+    adm_auth = {"Authorization": f"Bearer {adm_token}"}
+
+    # 1. Default system QR TTL is 5 seconds, and Admin can configure down to 5s (rejecting < 5s)
+    settings_res = client.get("/api/admin/settings/system", headers=adm_auth)
+    assert settings_res.status_code == 200
+    assert settings_res.get_json()["data"]["settings"]["qr_ttl_seconds"] == 5
+
+    bad_ttl = client.put(
+        "/api/admin/settings/system",
+        headers=adm_auth,
+        json={"qr_ttl_seconds": 3},
+    )
+    assert bad_ttl.status_code == 400
+    assert bad_ttl.get_json()["error"]["code"] == "INVALID_TTL"
+
+    ok_ttl = client.put(
+        "/api/admin/settings/system",
+        headers=adm_auth,
+        json={"qr_ttl_seconds": 5},
+    )
+    assert ok_ttl.status_code == 200
+
+    # 2. Issued QR returns ttl_seconds == 5
+    ord_12k = client.post("/api/topups", headers=u_auth, json={"amount": 12000}).get_json()["data"]
+    client.post(
+        f"/api/admin/topups/{ord_12k['id']}/confirm",
+        headers=adm_auth,
+        json={"bank_reference": "STMT-QR5S-12K"},
+    )
+    qr1 = client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "SINGLE"}).get_json()["data"]
+    assert qr1["ttl_seconds"] == 5
+
+    # 3. First scan succeeds -> second scan of SAME QR returns 409 QR_ALREADY_USED with rich duplicate details
+    first_scan = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr1["qr_token"]})
+    assert first_scan.status_code == 200
+    tx_code = first_scan.get_json()["data"]["transaction_code"]
+
+    dup_scan = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr1["qr_token"]})
+    assert dup_scan.status_code == 409
+    err_obj = dup_scan.get_json()["error"]
+    assert err_obj["code"] == "QR_ALREADY_USED"
+    assert err_obj["details"]["already_used"] is True
+    assert err_obj["details"]["user_name"] == "Lê Năm Giây"
+    assert err_obj["details"]["previous_transaction_code"] == tx_code
+    assert err_obj["details"]["used_at"]
+    assert client.get("/api/user/balance", headers=u_auth).get_json()["data"]["wallet"]["balance"] == 8000
+
+    # 4. Verify Admin & User frontend assets include 5s auto-reset and explicit duplicate-used alert
+    admin_js = client.get("/static/js/admin_app.js").get_data(as_text=True)
+    assert "MÃ QR NÀY ĐÃ ĐƯỢC DÙNG!" in admin_js
+    assert "usedTokens" in admin_js
+    user_js = client.get("/static/js/user_app.js").get_data(as_text=True)
+    assert "Tự động reset sau" in user_js
+    assert "_localExpiresAtMs" in user_js
+

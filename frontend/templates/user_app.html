@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.svg" />
-  <link rel="stylesheet" href="/static/css/user.css?v=2.10" />
+  <link rel="stylesheet" href="/static/css/user.css?v=2.11" />
 </head>
 <body>
   <script>
@@ -190,7 +190,7 @@
               <div class="section-head" style="margin-top:12px;">
                 <div>
                   <h2 class="section-title" id="home-qr-mode-heading">Mã QR Vé Lượt Qua Cổng</h2>
-                  <p class="section-sub" id="home-qr-mode-sub">Trừ 4.000 VNĐ/lượt từ Ví số dư &amp; tự xoay mã mới</p>
+                  <p class="section-sub" id="home-qr-mode-sub">Trừ 4.000 VNĐ/lượt &bull; Tự động reset mã mới mỗi 5s</p>
                 </div>
                 <button class="vp-btn vp-btn--sm vp-btn--outline" id="btn-fullscreen-qr">Phóng to</button>
               </div>
@@ -201,7 +201,7 @@
                 </div>
                 <div class="qr-timer-bar"><div id="home-qr-progress" class="qr-timer-fill"></div></div>
                 <div class="qr-status-line">
-                  <span id="home-qr-countdown">Hiệu lực: -- giây</span>
+                  <span id="home-qr-countdown">Tự động reset sau 5s</span>
                   <button type="button" class="vp-link-btn" id="btn-home-refresh-qr">&#8635; Làm mới mã</button>
                 </div>
               </div>
@@ -304,7 +304,7 @@
               </div>
               <div class="qr-timer-bar"><div id="single-qr-progress" class="qr-timer-fill"></div></div>
               <div class="pass-qr-caption">
-                <span id="single-qr-countdown">Tự làm mới sau --s</span>
+                <span id="single-qr-countdown">Tự động reset sau 5s</span>
                 <button type="button" class="vp-btn vp-btn--sm vp-btn--outline" id="btn-single-refresh">
                   &#8635; Cấp mã mới
                 </button>
@@ -373,7 +373,7 @@
                   </div>
                   <div class="qr-timer-bar"><div id="monthly-qr-progress" class="qr-timer-fill"></div></div>
                   <div class="pass-qr-caption">
-                    <span id="monthly-qr-countdown">Tự làm mới sau --s</span>
+                    <span id="monthly-qr-countdown">Tự động reset sau 5s</span>
                     <button type="button" class="vp-btn vp-btn--sm vp-btn--outline" id="btn-monthly-refresh">
                       &#8635; Cấp mã mới
                     </button>
@@ -795,9 +795,11 @@
       <div class="qr-frame qr-frame--xl" style="margin:16px auto;">
         <img id="fullscreen-qr-img" src="" alt="Fullscreen QR" class="qr-img qr-img--xl" />
       </div>
+      <div class="qr-timer-bar" style="max-width:260px;margin:0 auto 6px;"><div id="fullscreen-qr-progress" class="qr-timer-fill"></div></div>
+      <div id="fullscreen-qr-countdown" class="vp-muted" style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">Tự động reset sau 5s</div>
       <div class="meta-mono" id="fullscreen-card-num" style="font-size:1.05rem;font-weight:700;"></div>
       <div class="text-primary" id="fullscreen-balance" style="font-size:1.25rem;font-weight:800;margin-top:4px;"></div>
-      <p class="vp-muted" style="font-size:0.82rem;margin-top:8px;">Đưa màn hình cách camera cổng kiểm soát 10–20cm</p>
+      <p class="vp-muted" style="font-size:0.82rem;margin-top:8px;">Mã QR tự động đổi mới mỗi 5 giây &bull; Đưa màn hình cách camera cổng 10–20cm</p>
     </div>
   </div>
 
@@ -816,7 +818,7 @@
     </div>
   </div>
 
-  <script src="/static/js/api.js?v=2.10"></script>
-  <script src="/static/js/user_app.js?v=2.10"></script>
+  <script src="/static/js/api.js?v=2.11"></script>
+  <script src="/static/js/user_app.js?v=2.11"></script>
 </body>
 </html>

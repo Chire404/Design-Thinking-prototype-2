@@ -40,10 +40,8 @@
 
     if (state.ticketSubTab === "MONTHLY") {
       loadMyPasses();
-      if (state.snapshot?.active_pass && !state.qrMonthly) issueModeQR("MONTHLY", false);
-    } else {
-      syncAllQRScreens();
     }
+    syncAllQRScreens();
   }
 
   document.querySelectorAll("[data-ticket-subtab]").forEach((btn) => {
@@ -68,6 +66,9 @@
       btn.classList.toggle("active", btn.dataset.nav === viewName);
     });
 
+    if (viewName === "home") {
+      syncAllQRScreens();
+    }
     if (viewName === "tickets") {
       switchTicketSubTab(optionalTicketTab || state.ticketSubTab);
     }
@@ -488,7 +489,23 @@
       .join("");
   }
 
-  // --- Independent Dynamic QR Lifecycle ---
+  // --- Independent Dynamic QR Lifecycle (Auto-reset every 5s) ---
+  function getVisibleQRMode() {
+    if (state.activeView === "home") {
+      return state.homeQrMode === "MONTHLY" ? "MONTHLY" : "SINGLE";
+    }
+    if (state.activeView === "tickets") {
+      return state.ticketSubTab === "MONTHLY" ? "MONTHLY" : "SINGLE";
+    }
+    return null;
+  }
+
+  function isQRExpiredLocally(qrObj) {
+    if (!qrObj) return true;
+    const expMs = qrObj._localExpiresAtMs || (qrObj.expires_at ? new Date(qrObj.expires_at).getTime() : 0);
+    return Date.now() >= expMs;
+  }
+
   function isModeEligible(mode) {
     const snap = state.snapshot;
     if (!snap) return false;
@@ -504,6 +521,9 @@
     state.qrConsumed[m] = null;
     try {
       const qrData = await VP.api("/api/qr/issue", { method: "POST", body: { ticket_mode: m } });
+      const ttlSec = Math.max(5, Number(qrData.ttl_seconds) || Number(state.snapshot?.system?.qr_ttl_seconds) || 5);
+      qrData.ttl_seconds = ttlSec;
+      qrData._localExpiresAtMs = Date.now() + ttlSec * 1000;
       if (m === "MONTHLY") state.qrMonthly = qrData;
       else state.qrSingle = qrData;
       syncAllQRScreens();
@@ -545,6 +565,9 @@
     if (!state.snapshot) return;
     const { user, wallet, system } = state.snapshot;
     const suspended = user.status === "SUSPENDED" || wallet.status === "LOCKED";
+    const visibleMode = getVisibleQRMode();
+    const isTabVisible = document.visibilityState === "visible";
+    const qrTtl = Number(system.qr_ttl_seconds) || 5;
 
     const singleOk = isModeEligible("SINGLE");
     const singleConsumedBox = document.getElementById("single-qr-consumed");
@@ -575,7 +598,8 @@
       if (state.qrSingle?.qr_svg_data_uri) {
         document.getElementById("single-qr-active").style.display = "flex";
         document.getElementById("single-qr-img").src = state.qrSingle.qr_svg_data_uri;
-      } else {
+      }
+      if (isTabVisible && visibleMode === "SINGLE" && (!state.qrSingle?.qr_svg_data_uri || isQRExpiredLocally(state.qrSingle))) {
         issueModeQR("SINGLE", false);
       }
     }
@@ -603,7 +627,8 @@
       if (state.qrMonthly?.qr_svg_data_uri) {
         document.getElementById("monthly-qr-active").style.display = "flex";
         document.getElementById("monthly-qr-img").src = state.qrMonthly.qr_svg_data_uri;
-      } else {
+      }
+      if (isTabVisible && visibleMode === "MONTHLY" && (!state.qrMonthly?.qr_svg_data_uri || isQRExpiredLocally(state.qrMonthly))) {
         issueModeQR("MONTHLY", false);
       }
     }
@@ -613,8 +638,8 @@
       homeMode === "MONTHLY" ? "Mã QR Vé Tháng Qua Cổng" : "Mã QR Vé Lượt Qua Cổng";
     document.getElementById("home-qr-mode-sub").textContent =
       homeMode === "MONTHLY"
-        ? "Miễn phí 0 VNĐ / lượt quét khi có Vé Tháng hiệu lực"
-        : `Mỗi mã QR chỉ dùng 1 lần (-${system.fare_formatted}/lượt) để chống trừ tiền trùng`;
+        ? `Miễn phí 0 VNĐ / lượt quét • Mã tự động reset mỗi ${qrTtl}s`
+        : `Trừ ${system.fare_formatted}/lượt • Tự động reset mã mới mỗi ${qrTtl}s (chỉ dùng 1 lần)`;
 
     const homeEligible = isModeEligible(homeMode);
     const homeQrObj = homeMode === "MONTHLY" ? state.qrMonthly : state.qrSingle;
@@ -662,8 +687,20 @@
       if (homeQrObj?.qr_svg_data_uri) {
         homeActive.style.display = "flex";
         document.getElementById("home-qr-img").src = homeQrObj.qr_svg_data_uri;
-      } else {
+      }
+      if (isTabVisible && visibleMode === homeMode && (!homeQrObj?.qr_svg_data_uri || isQRExpiredLocally(homeQrObj))) {
         issueModeQR(homeMode, false);
+      }
+    }
+
+    // Keep Fullscreen QR Modal image synced every 5s while open
+    const fsModal = document.getElementById("modal-fullscreen-qr");
+    if (fsModal && fsModal.style.display !== "none") {
+      if (homeEligible && !homeConsumedInfo && homeQrObj?.qr_svg_data_uri) {
+        document.getElementById("fullscreen-qr-img").src = homeQrObj.qr_svg_data_uri;
+      } else {
+        fsModal.style.display = "none";
+        document.getElementById("fullscreen-qr-img").src = "";
       }
     }
 
@@ -671,24 +708,42 @@
   }
 
   function updateQRCountdownTick() {
-    const updateBar = (qrObj, mode, textId, barId) => {
-      if (!qrObj || !qrObj.expires_at || state.qrConsumed[mode]) return;
-      const remainSec = Math.max(0, Math.ceil((new Date(qrObj.expires_at).getTime() - Date.now()) / 1000));
-      const ttl = qrObj.ttl_seconds || 90;
-      const pct = Math.min(100, Math.max(0, (remainSec / ttl) * 100));
+    const visibleMode = getVisibleQRMode();
+    const isTabVisible = document.visibilityState === "visible";
+
+    const updateBar = (qrObj, mode, textId, barId, allowAutoReset) => {
+      if (!qrObj || state.qrConsumed[mode]) return;
+      const ttlSec = Math.max(5, Number(qrObj.ttl_seconds) || 5);
+      const expMs = qrObj._localExpiresAtMs || (qrObj.expires_at ? new Date(qrObj.expires_at).getTime() : 0);
+      const remainMs = Math.max(0, expMs - Date.now());
+      const remainSec = Math.ceil(remainMs / 1000);
+      const pct = Math.min(100, Math.max(0, (remainMs / (ttlSec * 1000)) * 100));
       const tEl = document.getElementById(textId);
       const bEl = document.getElementById(barId);
-      if (tEl) tEl.textContent = `Tự làm mới sau ${remainSec}s`;
+      if (tEl) tEl.textContent = remainSec > 0 ? `Tự động reset sau ${remainSec}s` : "Đang tạo mã QR mới...";
       if (bEl) bEl.style.width = `${pct}%`;
-      if (remainSec <= 2 && isModeEligible(mode)) issueModeQR(mode, false);
+      if (allowAutoReset && remainMs <= 0 && isTabVisible && visibleMode === mode && isModeEligible(mode)) {
+        issueModeQR(mode, false);
+      }
     };
 
-    updateBar(state.qrSingle, "SINGLE", "single-qr-countdown", "single-qr-progress");
-    updateBar(state.qrMonthly, "MONTHLY", "monthly-qr-countdown", "monthly-qr-progress");
+    updateBar(state.qrSingle, "SINGLE", "single-qr-countdown", "single-qr-progress", state.activeView === "tickets");
+    updateBar(state.qrMonthly, "MONTHLY", "monthly-qr-countdown", "monthly-qr-progress", state.activeView === "tickets");
     const homeQr = state.homeQrMode === "MONTHLY" ? state.qrMonthly : state.qrSingle;
-    updateBar(homeQr, state.homeQrMode, "home-qr-countdown", "home-qr-progress");
+    updateBar(homeQr, state.homeQrMode, "home-qr-countdown", "home-qr-progress", state.activeView === "home");
+
+    const fsModal = document.getElementById("modal-fullscreen-qr");
+    if (fsModal && fsModal.style.display !== "none") {
+      updateBar(homeQr, state.homeQrMode, "fullscreen-qr-countdown", "fullscreen-qr-progress", false);
+    }
   }
-  setInterval(updateQRCountdownTick, 1000);
+  setInterval(updateQRCountdownTick, 250);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      syncAllQRScreens();
+    }
+  });
 
   // Fallback watchdog (in case mobile SSE paused): detects if displayed QR token was already scanned!
   setInterval(async () => {

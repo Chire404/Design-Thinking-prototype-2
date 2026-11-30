@@ -14,8 +14,8 @@
 
   const ERROR_VI = {
     INVALID_QR: "Mã QR không hợp lệ hoặc không thuộc hệ thống VeloPass.",
-    EXPIRED_QR: "Mã QR đã hết hạn hoặc đã được thay bằng mã mới.",
-    QR_ALREADY_USED: "Mã QR này đã được sử dụng trước đó (Chống quét trùng).",
+    EXPIRED_QR: "Mã QR đã hết hạn (mã tự động đổi mới mỗi 5 giây). Vui lòng quét mã mới!",
+    QR_ALREADY_USED: "Mã QR này đã được dùng trước đó! Hệ thống từ chối quét lại và KHÔNG trừ thêm tiền.",
     SCAN_COOLDOWN_ACTIVE: "Thẻ này vừa qua cổng cách đây vài giây — tạm chặn quét lại để tránh trừ tiền 2 lần.",
     INSUFFICIENT_BALANCE: "Số dư thẻ không đủ 4.000 VNĐ để qua cổng.",
     SUSPENDED_ACCOUNT: "Tài khoản thẻ đang bị Quản trị viên tạm khóa.",
@@ -31,7 +31,7 @@
     barcodeDetector: null,
     isVerifyingScan: false,
     resultCooldownTimer: null,
-    seenTokens: new Map(), // token -> timestampMs (prevents rescanning same QR held in camera)
+    usedTokens: new Map(), // token -> { scannedAt, userName, cardNumber, transactionCode, recordedAt, lastLoggedAt }
     audioCtx: null,
   };
 
@@ -350,24 +350,52 @@
     }, 110);
   }
 
-  function pruneSeenTokens() {
-    const cutoff = Date.now() - 300000; // Remember already-scanned tokens for 5 minutes so camera never re-scans them!
-    for (const [tok, ts] of state.seenTokens.entries()) {
-      if (ts < cutoff) state.seenTokens.delete(tok);
+  function pruneUsedTokens() {
+    const cutoff = Date.now() - 1800000; // Remember used QR tokens for 30 minutes for instant duplicate alerts
+    for (const [tok, info] of state.usedTokens.entries()) {
+      if (!info || (info.recordedAt || 0) < cutoff) state.usedTokens.delete(tok);
     }
   }
 
   async function handleDetectedQRToken(qrToken, isManualSubmit = false) {
     if (state.isVerifyingScan) return;
-    pruneSeenTokens();
+    pruneUsedTokens();
 
-    if (!isManualSubmit && state.seenTokens.has(qrToken)) {
-      setScannerPill("MÃ QR NÀY ĐÃ QUÉT — MỜI ĐƯA MÃ MỚI", "busy");
-      return; // Never re-submit an already-scanned QR lingering in front of camera lens
+    // Instant duplicate detection: if this QR was already scanned/used, IMMEDIATELY alert Admin!
+    if (state.usedTokens.has(qrToken)) {
+      const prev = state.usedTokens.get(qrToken);
+      const nowMs = Date.now();
+      state.isVerifyingScan = true;
+      playGateSound(false);
+      showScanResultOverlay(false, {
+        code: "QR_ALREADY_USED",
+        message: "Mã QR này đã được dùng trước đó! Hệ thống tự động chặn quét trùng và KHÔNG trừ thêm tiền.",
+        details: {
+          already_used: true,
+          user_name: prev.userName || "",
+          card_number: prev.cardNumber || "",
+          previous_transaction_code: prev.transactionCode || "",
+          used_at: prev.scannedAt || "",
+        },
+      });
+      VP.toast("Mã QR này đã được dùng trước đó — Không trừ thêm tiền!", "error", "Cảnh báo quét trùng QR");
+
+      // Record duplicate attempt in backend scan_logs (throttled to at most once every 8s per token)
+      if (isManualSubmit || nowMs - (prev.lastLoggedAt || 0) >= 8000) {
+        prev.lastLoggedAt = nowMs;
+        const dupIdem = `GATE-DUP-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+        VP.api("/api/qr/scan", {
+          method: "POST",
+          headers: { "Idempotency-Key": dupIdem },
+          body: { qr_token: qrToken, idempotency_key: dupIdem },
+        })
+          .catch(() => {})
+          .finally(() => loadScannerLogs());
+      }
+      return;
     }
 
     state.isVerifyingScan = true;
-    state.seenTokens.set(qrToken, Date.now());
     setScannerPill("ĐANG XÁC THỰC BACKEND...", "busy");
 
     const idempotencyKey = `GATE-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -378,10 +406,30 @@
         headers: { "Idempotency-Key": idempotencyKey },
         body: { qr_token: qrToken, idempotency_key: idempotencyKey },
       });
+      state.usedTokens.set(qrToken, {
+        scannedAt: res.scanned_at || new Date().toISOString(),
+        userName: res.user_name || "",
+        cardNumber: res.card_number || "",
+        transactionCode: res.transaction_code || "",
+        recordedAt: Date.now(),
+        lastLoggedAt: Date.now(),
+      });
       playGateSound(true);
       showScanResultOverlay(true, res);
       loadScannerLogs();
     } catch (err) {
+      if (err && err.code === "QR_ALREADY_USED") {
+        const d = err.details || {};
+        state.usedTokens.set(qrToken, {
+          scannedAt: d.used_at || "",
+          userName: d.user_name || "",
+          cardNumber: d.card_number || "",
+          transactionCode: d.previous_transaction_code || "",
+          recordedAt: Date.now(),
+          lastLoggedAt: Date.now(),
+        });
+        VP.toast("Mã QR này đã được dùng trước đó — Không trừ thêm tiền!", "error", "Cảnh báo quét trùng QR");
+      }
       playGateSound(false);
       showScanResultOverlay(false, err);
       loadScannerLogs();
@@ -419,14 +467,46 @@
       `;
     } else {
       const code = dataOrErr.code || "SERVER_ERROR";
-      setScannerPill(`TỪ CHỐI: ${code}`, "error");
-      badge.textContent = `SCAN FAILED • ${code}`;
-      title.textContent = "KHÔNG HỢP LỆ — TỪ CHỐI QUA CỔNG";
+      const d = dataOrErr.details || {};
       const msgVi = dataOrErr.message || ERROR_VI[code] || "Không thể xác thực mã QR.";
-      details.innerHTML = `
-        <div style="font-size:0.95rem;font-weight:700;margin-bottom:6px;">Lý do từ chối:</div>
-        <div>${VP.escapeHtml(msgVi)}</div>
-      `;
+
+      if (code === "QR_ALREADY_USED") {
+        setScannerPill("TRÙNG MÃ — MÃ QR NÀY ĐÃ ĐƯỢC DÙNG", "error");
+        badge.textContent = "CẢNH BÁO TRÙNG MÃ • QR_ALREADY_USED";
+        title.textContent = "MÃ QR NÀY ĐÃ ĐƯỢC DÙNG!";
+        details.innerHTML = `
+          <div style="font-size:0.98rem;font-weight:800;margin-bottom:10px;">${VP.escapeHtml(msgVi)}</div>
+          ${d.user_name ? `<div class="res-row"><span>HÀNH KHÁCH:</span><strong>${VP.escapeHtml(d.user_name)}</strong></div>` : ""}
+          ${d.card_number ? `<div class="res-row"><span>MÃ THẺ:</span><strong class="mono">${VP.escapeHtml(d.card_number)}</strong></div>` : ""}
+          ${d.previous_transaction_code ? `<div class="res-row"><span>MÃ GD ĐÃ QUÉT:</span><span class="mono">${VP.escapeHtml(d.previous_transaction_code)}</span></div>` : ""}
+          ${d.used_at ? `<div class="res-row"><span>ĐÃ DÙNG LÚC:</span><span>${VP.formatDateTime(d.used_at)}</span></div>` : ""}
+          <div class="res-row"><span>SỐ TIỀN TRỪ:</span><strong>0 VNĐ (Đã chặn quét trùng)</strong></div>
+        `;
+      } else if (code === "SCAN_COOLDOWN_ACTIVE") {
+        setScannerPill("CHẶN QUÉT TRÙNG LIÊN TIẾP", "error");
+        badge.textContent = "CHẶN TRỪ TIỀN TRÙNG • COOLDOWN";
+        title.textContent = "THẺ VỪA QUÉT — CHẶN QUÉT LẠI!";
+        details.innerHTML = `
+          <div style="font-size:0.95rem;font-weight:700;margin-bottom:6px;">Lý do từ chối:</div>
+          <div>${VP.escapeHtml(msgVi)}</div>
+        `;
+      } else if (code === "EXPIRED_QR") {
+        setScannerPill("MÃ QR ĐÃ HẾT HẠN (5S)", "error");
+        badge.textContent = "HẾT HẠN • EXPIRED_QR";
+        title.textContent = "MÃ QR ĐÃ HẾT HẠN — QUÉT MÃ MỚI!";
+        details.innerHTML = `
+          <div style="font-size:0.95rem;font-weight:700;margin-bottom:6px;">Lý do từ chối:</div>
+          <div>${VP.escapeHtml(msgVi)}</div>
+        `;
+      } else {
+        setScannerPill(`TỪ CHỐI: ${code}`, "error");
+        badge.textContent = `SCAN FAILED • ${code}`;
+        title.textContent = "KHÔNG HỢP LỆ — TỪ CHỐI QUA CỔNG";
+        details.innerHTML = `
+          <div style="font-size:0.95rem;font-weight:700;margin-bottom:6px;">Lý do từ chối:</div>
+          <div>${VP.escapeHtml(msgVi)}</div>
+        `;
+      }
     }
 
     state.resultCooldownTimer = setTimeout(() => {

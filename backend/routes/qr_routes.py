@@ -69,6 +69,6 @@ def scan_qr():
         raw_qr_token=body.get("qr_token") or body.get("token") or "",
         qr_hmac_secret=str(current_app.config["QR_HMAC_SECRET"]),
         idempotency_key=idem_key,
-        scan_cooldown_seconds=int(current_app.config.get("QR_SCAN_COOLDOWN_SECONDS", 8)),
+        scan_cooldown_seconds=int(current_app.config.get("QR_SCAN_COOLDOWN_SECONDS", 5)),
     )
     return api_success(result, "Quét thẻ và trừ tiền thành công.")

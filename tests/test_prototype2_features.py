@@ -1033,3 +1033,39 @@ def test_p2_13_qr_auto_reset_5s_and_admin_duplicate_used_qr_details(app):
     assert "Tự động reset sau" in user_js
     assert "_localExpiresAtMs" in user_js
 
+
+def test_p2_14_static_github_pages_bundle_integrity():
+    from pathlib import Path
+    import re
+    from scripts.build_github_pages import build, DOCS_DIR
+
+    build()
+    expected_files = [
+        DOCS_DIR / ".nojekyll",
+        DOCS_DIR / "index.html",
+        DOCS_DIR / "login" / "index.html",
+        DOCS_DIR / "register" / "index.html",
+        DOCS_DIR / "app" / "index.html",
+        DOCS_DIR / "admin" / "index.html",
+        DOCS_DIR / "manifest.json",
+        DOCS_DIR / "sw.js",
+        DOCS_DIR / "static" / "vendor" / "qrcode_svg.js",
+        DOCS_DIR / "static" / "js" / "static_backend.js",
+    ]
+    for fp in expected_files:
+        assert Path(fp).exists(), f"Missing static GitHub Pages file: {fp}"
+
+    for html_path in [
+        DOCS_DIR / "index.html",
+        DOCS_DIR / "login" / "index.html",
+        DOCS_DIR / "register" / "index.html",
+        DOCS_DIR / "app" / "index.html",
+        DOCS_DIR / "admin" / "index.html",
+    ]:
+        content = html_path.read_text(encoding="utf-8")
+        assert "window.__VP_STATIC_SITE__ = true;" in content
+        assert "static_backend.js" in content
+        assert "qrcode_svg.js" in content
+        assert not re.search(r'(?:href|src)="/', content), f"Root-relative asset found in {html_path}"
+
+

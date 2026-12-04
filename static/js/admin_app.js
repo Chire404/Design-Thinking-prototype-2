@@ -3,6 +3,7 @@
   const SECTION_TITLES = {
     dashboard: "Tổng Quan Điều Hành & Thống Kê",
     scanner: "Thiết Bị Quét QR Kiểm Soát Vé (Gate Validator)",
+    "scan-logs": "Nhật Ký Cổng Quét & Báo Cáo Vận Hành",
     topups: "Đối Soát Ngân Hàng Tự Động & Duyệt Nạp Song Song",
     passes: "Quản Lý Gói Vé Tháng & Thuê Bao (Monthly Pass)",
     users: "Quản Lý Hành Khách & Thẻ Điện Tử",
@@ -56,6 +57,7 @@
       loadScannerLogs();
       populateCameraDevices();
     }
+    if (sec === "scan-logs") loadAdminScanLogsSection();
     if (sec === "topups") {
       loadAdminTopups();
       loadReconciliationOverview();
@@ -567,11 +569,153 @@
           </div>
           <div style="text-align:right;">
             <span class="badge badge--${s.status}">${s.status}</span>
-            ${s.status === "SUCCESS" ? `<div style="font-weight:800;color:#DC2626;margin-top:3px;">${VP.escapeHtml(s.amount_formatted)}</div>` : ""}
+            ${
+              s.status === "SUCCESS"
+                ? `<div style="font-weight:800;color:${s.scan_category === "MONTHLY_PASS" ? "#059669" : "#DC2626"};margin-top:3px;">${VP.escapeHtml(s.amount_formatted)}</div>`
+                : ""
+            }
           </div>
         </div>`
       )
       .join("");
+  }
+
+  // =========================================================================
+  // 2B. NHẬT KÝ CỔNG QUÉT & XUẤT BÁO CÁO CSV VẬN HÀNH
+  // =========================================================================
+  function buildScanLogFilterParams() {
+    return new URLSearchParams({
+      user: document.getElementById("sl-f-user")?.value.trim() || "",
+      status: document.getElementById("sl-f-status")?.value || "",
+      scan_type: document.getElementById("sl-f-type")?.value || "",
+      date_from: document.getElementById("sl-f-from")?.value || "",
+      date_to: document.getElementById("sl-f-to")?.value || "",
+    });
+  }
+
+  async function loadAdminScanLogsSection() {
+    const q = buildScanLogFilterParams();
+    try {
+      const data = await VP.api(`/api/admin/scan-logs?${q.toString()}`);
+      const logs = data.scan_logs || [];
+      const sum = data.summary || {
+        total_count: logs.length,
+        wallet_success_count: logs.filter((x) => x.scan_category === "WALLET").length,
+        monthly_pass_count: logs.filter((x) => x.scan_category === "MONTHLY_PASS").length,
+        failed_count: logs.filter((x) => x.status !== "SUCCESS").length,
+      };
+
+      const elTotal = document.getElementById("sl-kpi-total");
+      const elWallet = document.getElementById("sl-kpi-wallet");
+      const elPass = document.getElementById("sl-kpi-pass");
+      const elFailed = document.getElementById("sl-kpi-failed");
+      if (elTotal) elTotal.textContent = sum.total_count ?? 0;
+      if (elWallet) elWallet.textContent = sum.wallet_success_count ?? 0;
+      if (elPass) elPass.textContent = sum.monthly_pass_count ?? 0;
+      if (elFailed) elFailed.textContent = sum.failed_count ?? 0;
+
+      const tbody = document.getElementById("tbody-admin-scan-logs");
+      if (!tbody) return;
+      if (!logs.length) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#64748B;">Không có lượt quét nào khớp bộ lọc hiện tại.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = logs
+        .map((s) => {
+          const isPass = s.scan_category === "MONTHLY_PASS";
+          const isFail = s.status !== "SUCCESS";
+          const catBadge = isFail
+            ? `<span class="badge badge--FAILED">${VP.escapeHtml(s.scan_category_label || "Quét lỗi")}</span>`
+            : isPass
+            ? `<span class="badge badge--APPROVED">VÉ THÁNG (0 VNĐ)</span>`
+            : `<span class="badge badge--ACTIVE">VÉ LƯỢT (TRỪ VÍ)</span>`;
+          const feeColor = isFail ? "#64748B" : isPass ? "#059669" : "#DC2626";
+          const plateHtml = s.vehicle_plate
+            ? `<div style="margin-top:3px;"><span class="plate-tag">${VP.escapeHtml(s.vehicle_plate)}</span></div>`
+            : "";
+          const userHtml = s.user_name
+            ? `<strong>${VP.escapeHtml(s.user_name)}</strong>${s.username ? ` <span class="adm-muted">(@${VP.escapeHtml(s.username)})</span>` : ""}${plateHtml}`
+            : `<span class="adm-muted">Không xác định</span>`;
+          const balText =
+            s.balance_before !== null && s.balance_before !== undefined
+              ? `${VP.escapeHtml(s.balance_before_formatted)} &rarr; <strong>${VP.escapeHtml(s.balance_after_formatted)}</strong>`
+              : `<span class="adm-muted">—</span>`;
+
+          return `
+            <tr>
+              <td class="mono">
+                <strong>#${s.id}</strong>
+                ${s.transaction_code ? `<div class="adm-muted" style="font-size:0.74rem;">${VP.escapeHtml(s.transaction_code)}</div>` : ""}
+              </td>
+              <td>${userHtml}</td>
+              <td class="mono">${VP.escapeHtml(s.card_number || "—")}${s.pass_code ? `<div class="adm-muted" style="font-size:0.72rem;">${VP.escapeHtml(s.pass_code)}</div>` : ""}</td>
+              <td>${catBadge}</td>
+              <td><strong style="color:${feeColor};">${VP.escapeHtml(s.amount_formatted || "0 VNĐ")}</strong></td>
+              <td>${balText}</td>
+              <td style="max-width:260px;">${VP.escapeHtml(s.message || "")}</td>
+              <td>${VP.escapeHtml(s.admin_name || "Cổng kiểm soát")}</td>
+              <td>${VP.formatDateTime(s.created_at)}</td>
+            </tr>`;
+        })
+        .join("");
+    } catch (err) {
+      VP.toast(err.message || "Không thể tải Nhật Ký Cổng Quét.", "danger");
+    }
+  }
+
+  async function exportAdminScanLogsCsv() {
+    const q = buildScanLogFilterParams();
+    const btn = document.getElementById("btn-export-scan-logs-csv");
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch(`/api/admin/scan-logs/export?${q.toString()}`, {
+        method: "GET",
+        credentials: "same-origin",
+      });
+      if (!resp.ok) {
+        let msg = "Không thể xuất file CSV Nhật Ký Cổng Quét.";
+        try {
+          const errJson = await resp.json();
+          if (errJson?.error?.message) msg = errJson.error.message;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const disp = resp.headers.get("Content-Disposition") || "";
+      const m = /filename="([^"]+)"/i.exec(disp);
+      const filename = m ? m[1] : "velopass_nhat_ky_cong_quet.csv";
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+      VP.toast("Đã xuất CSV Nhật Ký Cổng Quét thành công!", "success");
+    } catch (err) {
+      VP.toast(err.message || "Không thể xuất CSV.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  const btnFilterSl = document.getElementById("btn-filter-scan-logs");
+  if (btnFilterSl) btnFilterSl.onclick = loadAdminScanLogsSection;
+  const btnRefreshSl = document.getElementById("btn-refresh-scan-logs-sec");
+  if (btnRefreshSl) btnRefreshSl.onclick = loadAdminScanLogsSection;
+  const btnExportSlCsv = document.getElementById("btn-export-scan-logs-csv");
+  if (btnExportSlCsv) btnExportSlCsv.onclick = exportAdminScanLogsCsv;
+  const btnResetSl = document.getElementById("btn-reset-scan-logs-filter");
+  if (btnResetSl) {
+    btnResetSl.onclick = () => {
+      ["sl-f-user", "sl-f-status", "sl-f-type", "sl-f-from", "sl-f-to"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      loadAdminScanLogsSection();
+    };
   }
 
   // =========================================================================
@@ -1884,6 +2028,7 @@
     });
     es.addEventListener("scan_completed", () => {
       if (state.section === "dashboard") loadDashboard();
+      if (state.section === "scan-logs") loadAdminScanLogsSection();
     });
     es.addEventListener("priority_submitted", () => {
       VP.toast("Có hành khách vừa gửi hồ sơ đăng ký Đối tượng Ưu tiên!", "info");

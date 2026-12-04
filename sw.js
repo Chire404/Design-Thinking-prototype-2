@@ -1,5 +1,5 @@
-/* VeloPass GitHub Pages Static Service Worker (v2.12) */
-const CACHE_NAME = "velopass-ghpages-v2.12";
+/* VeloPass GitHub Pages Static Service Worker (v2.13) */
+const CACHE_NAME = "velopass-ghpages-v2.13";
 const STATIC_ASSETS = [
   "./",
   "./static/icons/logo.svg",

@@ -662,6 +662,146 @@ def list_admin_transactions(
     return rows
 
 
+def list_admin_scan_logs(
+    status_filter: str = "",
+    scan_type: str = "",
+    user_query: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 300,
+) -> dict:
+    """Comprehensive Gate Scan Logs query (includes Wallet deductions, 0 VND Monthly Pass trips & FAILED scans)."""
+    status_clean = (status_filter or "").strip().upper()
+    type_clean = (scan_type or "").strip().upper()
+    query_clean = (user_query or "").strip()
+
+    sql = """
+        SELECT sl.*,
+               u.full_name AS user_name,
+               u.username,
+               u.vehicle_plate,
+               u.priority_type,
+               u.priority_status,
+               a.full_name AS admin_name,
+               ut.transaction_code AS usage_tx_code,
+               ut.payment_method AS usage_payment_method,
+               up.pass_code AS pass_code,
+               up.plan_name AS pass_plan_name
+        FROM scan_logs sl
+        LEFT JOIN users u ON u.id = sl.user_id
+        LEFT JOIN users a ON a.id = sl.admin_id
+        LEFT JOIN usage_transactions ut ON ut.id = sl.usage_transaction_id
+        LEFT JOIN user_passes up ON up.id = ut.pass_id
+        WHERE 1 = 1
+    """
+    params: list = []
+
+    if status_clean in ("SUCCESS", "FAILED"):
+        sql += " AND sl.status = ?"
+        params.append(status_clean)
+
+    if type_clean == "MONTHLY_PASS":
+        sql += " AND sl.status = 'SUCCESS' AND (ut.payment_method = 'MONTHLY_PASS' OR (sl.amount = 0 AND sl.message LIKE '%Vé Tháng%'))"
+    elif type_clean == "WALLET":
+        sql += " AND sl.status = 'SUCCESS' AND COALESCE(ut.payment_method, 'WALLET') = 'WALLET' AND sl.amount > 0"
+    elif type_clean == "FAILED":
+        sql += " AND sl.status = 'FAILED'"
+    elif type_clean:
+        sql += " AND sl.status = 'FAILED' AND sl.error_code = ?"
+        params.append(type_clean)
+
+    if query_clean:
+        like = f"%{query_clean}%"
+        sql += """
+            AND (
+                u.full_name LIKE ?
+                OR u.username LIKE ?
+                OR sl.card_number LIKE ?
+                OR u.vehicle_plate LIKE ?
+                OR ut.transaction_code LIKE ?
+                OR up.pass_code LIKE ?
+                OR sl.error_code LIKE ?
+                OR sl.message LIKE ?
+            )
+        """
+        params.extend([like, like, like, like, like, like, like, like])
+
+    if date_from:
+        sql += " AND sl.created_at >= ?"
+        params.append(f"{date_from.strip()}T00:00:00Z")
+    if date_to:
+        sql += " AND sl.created_at <= ?"
+        params.append(f"{date_to.strip()}T23:59:59.999999Z")
+
+    safe_limit = min(max(1, int(limit)), 50000)
+    sql += " ORDER BY sl.id DESC LIMIT ?"
+    params.append(safe_limit)
+
+    with read_db() as conn:
+        rows = rows_to_dicts(conn.execute(sql, params).fetchall())
+        labels_map = get_priority_labels_map(conn)
+
+    wallet_cnt = 0
+    pass_cnt = 0
+    failed_cnt = 0
+    wallet_revenue = 0
+
+    for r in rows:
+        p_code = (r.get("priority_type") or "NONE").upper()
+        p_status = (r.get("priority_status") or "NONE").upper()
+        r["priority_label"] = (
+            labels_map.get(p_code, p_code) if (p_status == "APPROVED" and p_code != "NONE") else "Phổ thông"
+        )
+        r["transaction_code"] = r.get("usage_tx_code") or ""
+        r["pass_code"] = r.get("pass_code") or ""
+        r["vehicle_plate"] = r.get("vehicle_plate") or ""
+
+        is_monthly = r["status"] == "SUCCESS" and (
+            r.get("usage_payment_method") == "MONTHLY_PASS"
+            or (int(r.get("amount") or 0) == 0 and "Vé Tháng" in (r.get("message") or ""))
+        )
+        if r["status"] != "SUCCESS":
+            r["scan_category"] = "FAILED"
+            err_c = r.get("error_code") or "FAILED"
+            r["scan_category_label"] = f"Quét lỗi ({err_c})"
+            r["signed_amount"] = 0
+            r["amount_formatted"] = "0 VNĐ"
+            failed_cnt += 1
+        elif is_monthly:
+            r["scan_category"] = "MONTHLY_PASS"
+            r["scan_category_label"] = "Vé Tháng (0 VNĐ)"
+            r["signed_amount"] = 0
+            r["amount_formatted"] = "0 VNĐ (Vé Tháng)"
+            pass_cnt += 1
+        else:
+            amt = int(r.get("amount") or 0)
+            r["scan_category"] = "WALLET"
+            r["scan_category_label"] = "Vé Lượt (Trừ ví)"
+            r["signed_amount"] = -amt
+            r["amount_formatted"] = f"-{format_vnd(amt)}" if amt else "0 VNĐ"
+            wallet_cnt += 1
+            wallet_revenue += amt
+
+        r["balance_before_formatted"] = (
+            format_vnd(r["balance_before"]) if r.get("balance_before") is not None else "—"
+        )
+        r["balance_after_formatted"] = (
+            format_vnd(r["balance_after"]) if r.get("balance_after") is not None else "—"
+        )
+
+    return {
+        "scan_logs": rows,
+        "summary": {
+            "total_count": len(rows),
+            "wallet_success_count": wallet_cnt,
+            "monthly_pass_count": pass_cnt,
+            "failed_count": failed_cnt,
+            "wallet_revenue": wallet_revenue,
+            "wallet_revenue_formatted": format_vnd(wallet_revenue),
+        },
+    }
+
+
 def list_admin_topups(
     status_filter: str = "",
     user_query: str = "",

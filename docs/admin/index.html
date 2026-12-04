@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0B192C" />
   <title>VeloPass Admin — Trung Tâm Điều Hành &amp; Kiểm Soát Thẻ Vé</title>
   <link rel="icon" type="image/svg+xml" href="../static/icons/logo.svg" />
-  <link rel="stylesheet" href="../static/css/admin.css?v=2.12" />
+  <link rel="stylesheet" href="../static/css/admin.css?v=2.13" />
 </head>
 <body>
   <script>
@@ -33,6 +33,7 @@
       <nav class="sidebar-nav">
         <button class="snav-btn active" data-asec="dashboard">&#9635; Tổng quan &amp; Thống kê</button>
         <button class="snav-btn snav-btn--scanner" data-asec="scanner">&#9638; Thiết bị Quét QR (Gate)</button>
+        <button class="snav-btn" data-asec="scan-logs">&#9783; Nhật Ký Cổng Quét</button>
         <button class="snav-btn" data-asec="topups">
           &#8645; Đối Soát &amp; Duyệt Nạp <span class="snav-badge" id="badge-pending-topups" style="display:none;">0</span>
         </button>
@@ -140,9 +141,14 @@
             <div class="adm-panel">
               <div class="panel-head">
                 <h2>Nhật Ký Cổng Quét Gần Nhất</h2>
-                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-dashboard">
-                  Làm mới
-                </button>
+                <div class="filter-bar">
+                  <button type="button" class="adm-btn adm-btn--emerald adm-btn--sm" data-goto-sec="scan-logs">
+                    Mở Nhật Ký &amp; Xuất CSV
+                  </button>
+                  <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-dashboard">
+                    Làm mới
+                  </button>
+                </div>
               </div>
               <div id="dashboard-recent-scans" class="compact-feed"></div>
             </div>
@@ -241,11 +247,102 @@
             <div class="adm-panel">
               <div class="panel-head">
                 <h2>Lịch Sử Các Lần Quét Gần Nhất</h2>
-                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-scans">
-                  Tải lại
-                </button>
+                <div class="filter-bar">
+                  <button type="button" class="adm-btn adm-btn--emerald adm-btn--sm" data-goto-sec="scan-logs">
+                    Nhật Ký &amp; Xuất CSV
+                  </button>
+                  <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-scans">
+                    Tải lại
+                  </button>
+                </div>
               </div>
               <div id="scanner-log-list" class="compact-feed"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================================================== -->
+        <!-- SECTION 2B: NHẬT KÝ CỔNG QUÉT (GATE SCAN LOGS & EXPORT)  -->
+        <!-- ======================================================== -->
+        <section class="adm-section" id="asec-scan-logs">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Tổng lượt quét (theo bộ lọc)</span>
+              <strong class="kpi-value" id="sl-kpi-total">0</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Lượt Vé Lượt (Trừ ví)</span>
+              <strong class="kpi-value" style="color:#0284C7;" id="sl-kpi-wallet">0</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Lượt Vé Tháng (0 VNĐ)</span>
+              <strong class="kpi-value" style="color:#059669;" id="sl-kpi-pass">0</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Lượt quét lỗi / Từ chối</span>
+              <strong class="kpi-value" style="color:#DC2626;" id="sl-kpi-failed">0</strong>
+            </div>
+          </div>
+
+          <div class="adm-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Nhật Ký Cổng Quét &amp; Báo Cáo Vận Hành</h2>
+                <p class="adm-muted">
+                  Ghi nhận đầy đủ mọi lượt qua cổng: Vé Lượt trừ ví, Vé Tháng 0 VNĐ và tất cả các lượt quét lỗi / quét trùng.
+                </p>
+              </div>
+              <div class="filter-bar">
+                <button type="button" class="adm-btn adm-btn--outline adm-btn--sm" id="btn-refresh-scan-logs-sec">
+                  Làm mới
+                </button>
+                <button type="button" class="adm-btn adm-btn--emerald adm-btn--sm" id="btn-export-scan-logs-csv">
+                  Xuất CSV Nhật Ký Cổng Quét
+                </button>
+              </div>
+            </div>
+
+            <div class="filter-grid filter-grid--7" style="margin-bottom:16px;">
+              <input type="text" id="sl-f-user" class="adm-input" placeholder="Tìm tên, username, mã thẻ, biển số, mã GD..." />
+              <select id="sl-f-status" class="adm-select">
+                <option value="">Tất cả trạng thái</option>
+                <option value="SUCCESS">SUCCESS (Qua cổng hợp lệ)</option>
+                <option value="FAILED">FAILED (Quét lỗi / Bị từ chối)</option>
+              </select>
+              <select id="sl-f-type" class="adm-select">
+                <option value="">Tất cả phân loại lượt quét</option>
+                <option value="WALLET">Vé Lượt (Trừ ví)</option>
+                <option value="MONTHLY_PASS">Vé Tháng (0 VNĐ)</option>
+                <option value="FAILED">Tất cả lượt quét lỗi</option>
+                <option value="QR_ALREADY_USED">Lỗi: Mã QR đã được dùng (QR_ALREADY_USED)</option>
+                <option value="EXPIRED_QR">Lỗi: Mã QR hết hạn 5s (EXPIRED_QR)</option>
+                <option value="INSUFFICIENT_BALANCE">Lỗi: Không đủ số dư (INSUFFICIENT_BALANCE)</option>
+                <option value="SCAN_COOLDOWN_ACTIVE">Lỗi: Quét liên tiếp (SCAN_COOLDOWN_ACTIVE)</option>
+                <option value="INVALID_QR">Lỗi: Mã QR không hợp lệ (INVALID_QR)</option>
+              </select>
+              <input type="date" id="sl-f-from" class="adm-input" title="Từ ngày" />
+              <input type="date" id="sl-f-to" class="adm-input" title="Đến ngày" />
+              <button type="button" class="adm-btn adm-btn--primary" id="btn-filter-scan-logs">Áp dụng bộ lọc</button>
+              <button type="button" class="adm-btn adm-btn--ghost" id="btn-reset-scan-logs-filter">Xóa lọc</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>#ID / Mã GD</th>
+                    <th>Hành khách &amp; Biển số</th>
+                    <th>Mã thẻ</th>
+                    <th>Phân loại lượt quét</th>
+                    <th>Phí qua cổng</th>
+                    <th>Số dư ví (Trước &rarr; Sau)</th>
+                    <th>Chi tiết / Lý do</th>
+                    <th>Cổng kiểm soát</th>
+                    <th>Thời gian</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-admin-scan-logs"></tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -984,9 +1081,9 @@
 
   <script src="../static/vendor/jsQR.js"></script>
   <script>window.__VP_STATIC_SITE__ = true;</script>
-  <script src="../static/vendor/qrcode_svg.js?v=2.12"></script>
-  <script src="../static/js/static_backend.js?v=2.12"></script>
-  <script src="../static/js/api.js?v=2.12"></script>
-  <script src="../static/js/admin_app.js?v=2.12"></script>
+  <script src="../static/vendor/qrcode_svg.js?v=2.13"></script>
+  <script src="../static/js/static_backend.js?v=2.13"></script>
+  <script src="../static/js/api.js?v=2.13"></script>
+  <script src="../static/js/admin_app.js?v=2.13"></script>
 </body>
 </html>

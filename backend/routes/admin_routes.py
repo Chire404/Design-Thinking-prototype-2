@@ -20,6 +20,7 @@ from backend.services.admin_service import (
     get_bank_settings,
     get_system_configuration,
     list_admin_priority_categories,
+    list_admin_scan_logs,
     list_admin_topups,
     list_admin_transactions,
     list_audit_logs,
@@ -47,6 +48,7 @@ from backend.services.pass_service import (
 from backend.services.topup_service import admin_confirm_topup, admin_reject_topup
 from backend.services import AppError
 from backend.utils.exporters import (
+    export_scan_logs_csv,
     export_transactions_csv,
     export_transactions_xlsx,
     export_users_csv,
@@ -288,26 +290,39 @@ def transactions_export():
 @admin_bp.get("/scan-logs")
 @require_admin
 def scan_logs_list():
-    status = (request.args.get("status") or "").upper()
-    with read_db() as conn:
-        sql = """
-            SELECT sl.*, u.full_name AS user_name, u.username, a.full_name AS admin_name
-            FROM scan_logs sl
-            LEFT JOIN users u ON u.id = sl.user_id
-            LEFT JOIN users a ON a.id = sl.admin_id
-            WHERE 1 = 1
-        """
-        params: list = []
-        if status in ("SUCCESS", "FAILED"):
-            sql += " AND sl.status = ?"
-            params.append(status)
-        sql += " ORDER BY sl.id DESC LIMIT 100"
-        rows = rows_to_dicts(conn.execute(sql, params).fetchall())
-    for r in rows:
-        r["amount_formatted"] = f"-{format_vnd(r['amount'])}" if r["amount"] else "0 VNĐ"
-        r["balance_before_formatted"] = format_vnd(r["balance_before"]) if r["balance_before"] is not None else "—"
-        r["balance_after_formatted"] = format_vnd(r["balance_after"]) if r["balance_after"] is not None else "—"
-    return api_success({"scan_logs": rows})
+    data = list_admin_scan_logs(
+        status_filter=request.args.get("status", ""),
+        scan_type=request.args.get("scan_type", ""),
+        user_query=request.args.get("user", ""),
+        date_from=request.args.get("date_from", ""),
+        date_to=request.args.get("date_to", ""),
+        limit=int(request.args.get("limit") or 300),
+    )
+    return api_success(data)
+
+
+@admin_bp.get("/scan-logs/export")
+@require_admin
+def scan_logs_export():
+    data = list_admin_scan_logs(
+        status_filter=request.args.get("status", ""),
+        scan_type=request.args.get("scan_type", ""),
+        user_query=request.args.get("user", ""),
+        date_from=request.args.get("date_from", ""),
+        date_to=request.args.get("date_to", ""),
+        limit=50000,
+    )
+    stamp = utc_now().strftime("%Y%m%d_%H%M%S")
+    payload = export_scan_logs_csv(data["scan_logs"])
+    filename = f"velopass_nhat_ky_cong_quet_{stamp}.csv"
+    return Response(
+        payload,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @admin_bp.get("/topups")

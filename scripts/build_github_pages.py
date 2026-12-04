@@ -17,7 +17,7 @@ FRONTEND_DIR = PROJECT_ROOT / "frontend"
 TEMPLATES_DIR = FRONTEND_DIR / "templates"
 STATIC_SRC_DIR = FRONTEND_DIR / "static"
 DOCS_DIR = PROJECT_ROOT / "docs"
-ASSET_VER = "2.12"
+ASSET_VER = "2.13"
 
 
 QUICK_LOGIN_HTML = """
@@ -79,7 +79,7 @@ def rewrite_html_for_static(html: str, rel_prefix: str) -> str:
     out = out.replace(f'  <script src="{rel_prefix}static/js/api.js', inject_scripts, 1)
 
     # Bump cache query string to latest static version
-    for old_v in ("?v=2.6", "?v=2.9", "?v=2.10", "?v=2.11"):
+    for old_v in ("?v=2.6", "?v=2.9", "?v=2.10", "?v=2.11", "?v=2.12"):
         out = out.replace(old_v, f"?v={ASSET_VER}")
 
     return out

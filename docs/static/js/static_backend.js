@@ -10,9 +10,9 @@
 (() => {
   if (!window.__VP_STATIC_SITE__) return;
 
-  const DB_KEY = "velopass_static_db_v2_11";
-  const SESSION_KEY = "velopass_static_session_v2_11";
-  const USED_CROSS_QR_KEY = "velopass_static_used_qrs_v2_11";
+  const DB_KEY = "velopass_static_db_v2_12";
+  const SESSION_KEY = "velopass_static_session_v2_12";
+  const USED_CROSS_QR_KEY = "velopass_static_used_qrs_v2_12";
   const SIGN_SALT = "VP-PROTO2-GH-PAGES-2026-SIG";
   const bc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("velopass_static_sse_v1") : null;
 
@@ -474,17 +474,66 @@
       ],
       scan_logs: [
         {
+          id: 3,
+          admin_id: 1,
+          user_id: 2,
+          user_name: "Nguyễn Văn A",
+          username: "nguyenvana",
+          vehicle_plate: "59A-123.45",
+          priority_label: "Phổ thông",
+          card_number: "VP-2847-4013-2196",
+          transaction_code: "",
+          pass_code: "",
+          payment_method: "",
+          status: "FAILED",
+          error_code: "QR_ALREADY_USED",
+          message: "Mã QR này đã được quét sử dụng trước đó (Báo trùng mã).",
+          amount: 0,
+          balance_before: 100000,
+          balance_after: 100000,
+          admin_name: "Điều hành Trung tâm VeloPass",
+          created_at: now,
+        },
+        {
+          id: 2,
+          admin_id: 1,
+          user_id: 3,
+          user_name: "Trần Minh Thư",
+          username: "sinhvien",
+          vehicle_plate: "59S2-688.99",
+          priority_label: "Học sinh / Sinh viên (HSSV)",
+          card_number: "VP-5190-8824-6612",
+          transaction_code: "USE-20261201-PASS0001",
+          pass_code: "PASS-20261201-SV60K001",
+          payment_method: "MONTHLY_PASS",
+          status: "SUCCESS",
+          error_code: "",
+          message: "Quét hợp lệ bằng Vé Tháng PASS-20261201-SV60K001 (0 VNĐ)",
+          amount: 0,
+          balance_before: 64000,
+          balance_after: 64000,
+          admin_name: "Điều hành Trung tâm VeloPass",
+          created_at: now,
+        },
+        {
           id: 1,
           admin_id: 1,
           user_id: 2,
           user_name: "Nguyễn Văn A",
+          username: "nguyenvana",
+          vehicle_plate: "59A-123.45",
+          priority_label: "Phổ thông",
           card_number: "VP-2847-4013-2196",
+          transaction_code: "USE-20261201-DEMO0001",
+          pass_code: "",
+          payment_method: "WALLET",
           status: "SUCCESS",
           error_code: "",
           message: "Quét hợp lệ thẻ VP-2847-4013-2196 (-4.000 VNĐ)",
           amount: 4000,
           balance_before: 104000,
           balance_after: 100000,
+          admin_name: "Điều hành Trung tâm VeloPass",
           created_at: now,
         },
       ],
@@ -1159,16 +1208,23 @@
       admin_id: adminUser.id,
       user_id: localUser?.id || null,
       user_name: userName,
+      username,
+      vehicle_plate: vehiclePlate,
+      priority_label: prioLabel || "Phổ thông",
       card_number: localUser?.card_number || cardNum,
+      transaction_code: txIdCode,
+      pass_code: passCode || "",
+      payment_method: paymentMethod,
       status: "SUCCESS",
       error_code: "",
       message:
         paymentMethod === "MONTHLY_PASS"
-          ? `Quét Vé Tháng ${passCode} (0 VNĐ)`
+          ? `Quét hợp lệ bằng Vé Tháng ${passCode} (0 VNĐ)`
           : `Quét hợp lệ thẻ ${localUser?.card_number || cardNum} (-${formatVND(effectiveAmount)})`,
       amount: effectiveAmount,
       balance_before: balBefore,
       balance_after: balAfter,
+      admin_name: adminUser.full_name,
       created_at: now,
     });
     saveDb(db);
@@ -1796,14 +1852,158 @@
       };
     }
 
+    function filterAndEnrichScanLogs() {
+      const st = (q.get("status") || "").toUpperCase();
+      const sType = (q.get("scan_type") || "").toUpperCase();
+      const uq = (q.get("user") || "").toLowerCase();
+      const dFrom = q.get("date_from") || "";
+      const dTo = q.get("date_to") || "";
+      const labels = priorityLabelsMap(db);
+
+      let walletCnt = 0;
+      let passCnt = 0;
+      let failedCnt = 0;
+
+      const enriched = db.scan_logs
+        .map((s) => {
+          const u = db.users.find((x) => x.id === s.user_id) || {};
+          const pCode = (u.priority_type || "NONE").toUpperCase();
+          const prioLabel =
+            s.priority_label ||
+            (u.priority_status === "APPROVED" && pCode !== "NONE" ? labels[pCode] || pCode : "Phổ thông");
+          const isPass =
+            s.status === "SUCCESS" &&
+            (s.payment_method === "MONTHLY_PASS" ||
+              (Number(s.amount || 0) === 0 && String(s.message || "").includes("Vé Tháng")));
+          let cat = "WALLET";
+          let catLabel = "Vé Lượt (Trừ ví)";
+          let signedAmt = -Number(s.amount || 0);
+          let amtFmt = s.amount ? `-${formatVND(s.amount)}` : "0 VNĐ";
+          if (s.status !== "SUCCESS") {
+            cat = "FAILED";
+            catLabel = `Quét lỗi (${s.error_code || "FAILED"})`;
+            signedAmt = 0;
+            amtFmt = "0 VNĐ";
+          } else if (isPass) {
+            cat = "MONTHLY_PASS";
+            catLabel = "Vé Tháng (0 VNĐ)";
+            signedAmt = 0;
+            amtFmt = "0 VNĐ (Vé Tháng)";
+          }
+          return {
+            ...s,
+            user_name: s.user_name || u.full_name || "Không xác định",
+            username: s.username || u.username || "",
+            vehicle_plate: s.vehicle_plate ?? u.vehicle_plate ?? "",
+            priority_label: prioLabel,
+            transaction_code: s.transaction_code || "",
+            pass_code: s.pass_code || "",
+            scan_category: cat,
+            scan_category_label: catLabel,
+            signed_amount: signedAmt,
+            amount_formatted: amtFmt,
+            balance_before_formatted:
+              s.balance_before !== null && s.balance_before !== undefined ? formatVND(s.balance_before) : "—",
+            balance_after_formatted:
+              s.balance_after !== null && s.balance_after !== undefined ? formatVND(s.balance_after) : "—",
+            admin_name: s.admin_name || "Điều hành Trung tâm VeloPass",
+          };
+        })
+        .filter((s) => {
+          if (st && s.status !== st) return false;
+          if (sType === "WALLET" && s.scan_category !== "WALLET") return false;
+          if (sType === "MONTHLY_PASS" && s.scan_category !== "MONTHLY_PASS") return false;
+          if (sType === "FAILED" && s.status === "SUCCESS") return false;
+          if (sType && !["WALLET", "MONTHLY_PASS", "FAILED"].includes(sType)) {
+            if (s.status === "SUCCESS" || (s.error_code || "").toUpperCase() !== sType) return false;
+          }
+          if (
+            uq &&
+            !(s.user_name || "").toLowerCase().includes(uq) &&
+            !(s.username || "").toLowerCase().includes(uq) &&
+            !(s.card_number || "").toLowerCase().includes(uq) &&
+            !(s.vehicle_plate || "").toLowerCase().includes(uq) &&
+            !(s.transaction_code || "").toLowerCase().includes(uq) &&
+            !(s.pass_code || "").toLowerCase().includes(uq) &&
+            !(s.message || "").toLowerCase().includes(uq)
+          ) {
+            return false;
+          }
+          if (dFrom && s.created_at < `${dFrom}T00:00:00Z`) return false;
+          if (dTo && s.created_at > `${dTo}T23:59:59.999999Z`) return false;
+          return true;
+        });
+
+      enriched.forEach((s) => {
+        if (s.scan_category === "FAILED") failedCnt++;
+        else if (s.scan_category === "MONTHLY_PASS") passCnt++;
+        else walletCnt++;
+      });
+
+      return {
+        scan_logs: enriched,
+        summary: {
+          total_count: enriched.length,
+          wallet_success_count: walletCnt,
+          monthly_pass_count: passCnt,
+          failed_count: failedCnt,
+        },
+      };
+    }
+
     if (path === "/api/admin/scan-logs" && method === "GET") {
       requireAdmin();
-      return {
-        scan_logs: db.scan_logs.slice(0, 40).map((s) => ({
-          ...s,
-          amount_formatted: s.amount ? `-${formatVND(s.amount)}` : "0 VNĐ",
-        })),
-      };
+      return filterAndEnrichScanLogs();
+    }
+
+    if (path === "/api/admin/scan-logs/export" && method === "GET") {
+      requireAdmin();
+      const { scan_logs } = filterAndEnrichScanLogs();
+      const rows = [
+        [
+          "ID Lượt quét",
+          "Mã giao dịch lượt đi",
+          "Trạng thái",
+          "Phân loại lượt quét",
+          "Mã lỗi",
+          "Hành khách",
+          "Username",
+          "Biển số xe",
+          "Đối tượng",
+          "Mã thẻ",
+          "Mã Vé Tháng",
+          "Biến động ví (VNĐ)",
+          "Phí hiển thị",
+          "Số dư trước (VNĐ)",
+          "Số dư sau (VNĐ)",
+          "Chi tiết / Lý do",
+          "Nhân viên / Cổng kiểm soát",
+          "Thời gian (UTC)",
+        ],
+      ];
+      scan_logs.forEach((r) => {
+        rows.push([
+          r.id,
+          r.transaction_code || "",
+          r.status,
+          r.scan_category_label,
+          r.error_code || "",
+          r.user_name,
+          r.username || "",
+          r.vehicle_plate || "",
+          r.priority_label || "",
+          r.card_number || "",
+          r.pass_code || "",
+          r.signed_amount || 0,
+          r.amount_formatted,
+          r.balance_before ?? "",
+          r.balance_after ?? "",
+          r.message || "",
+          r.admin_name || "Cổng kiểm soát",
+          r.created_at,
+        ]);
+      });
+      return { __rawResponse: csvResponse("velopass_nhat_ky_cong_quet.csv", rows) };
     }
 
     if (path === "/api/admin/topups" && method === "GET") {

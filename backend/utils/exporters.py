@@ -125,6 +125,62 @@ def export_users_csv(users: list[dict]) -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
+SCAN_LOG_CSV_HEADERS = [
+    "ID Lượt quét",
+    "Mã giao dịch lượt đi",
+    "Trạng thái",
+    "Phân loại lượt quét",
+    "Mã lỗi",
+    "Hành khách",
+    "Username",
+    "Biển số xe",
+    "Đối tượng",
+    "Mã thẻ",
+    "Mã Vé Tháng",
+    "Biến động ví (VNĐ)",
+    "Phí hiển thị",
+    "Số dư trước (VNĐ)",
+    "Số dư sau (VNĐ)",
+    "Chi tiết / Lý do",
+    "Nhân viên / Cổng kiểm soát",
+    "Thời gian (UTC)",
+]
+
+
+def export_scan_logs_csv(rows: list[dict]) -> bytes:
+    """Export Gate Scan Logs (Wallet deductions, 0 VND Monthly Pass trips & FAILED scans) as UTF-8 BOM CSV."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(SCAN_LOG_CSV_HEADERS)
+
+    for r in rows:
+        bal_before = "" if r.get("balance_before") is None else int(r.get("balance_before"))
+        bal_after = "" if r.get("balance_after") is None else int(r.get("balance_after"))
+        writer.writerow(
+            [
+                int(r.get("id") or 0),
+                _csv_safe_text(r.get("transaction_code", "")),
+                _csv_safe_text(r.get("status", "")),
+                _csv_safe_text(r.get("scan_category_label", "")),
+                _csv_safe_text(r.get("error_code", "")),
+                _csv_safe_text(r.get("user_name") or "Không xác định"),
+                _csv_safe_text(r.get("username", "")),
+                _csv_safe_text(r.get("vehicle_plate", "")),
+                _csv_safe_text(r.get("priority_label", "")),
+                _csv_safe_text(r.get("card_number", "")),
+                _csv_safe_text(r.get("pass_code", "")),
+                int(r.get("signed_amount") or 0),
+                _csv_safe_text(r.get("amount_formatted", "0 VNĐ")),
+                bal_before,
+                bal_after,
+                _csv_safe_text(r.get("message", "")),
+                _csv_safe_text(r.get("admin_name") or "Cổng kiểm soát"),
+                _csv_safe_text(r.get("created_at", "")),
+            ]
+        )
+    return buf.getvalue().encode("utf-8-sig")
+
+
 def _cell_str(ref: str, value: object, style_idx: int = 0) -> str:
     txt = xml_escape(_clean_xml_text(value))
     return f'<c r="{ref}" t="inlineStr" s="{style_idx}"><is><t xml:space="preserve">{txt}</t></is></c>'

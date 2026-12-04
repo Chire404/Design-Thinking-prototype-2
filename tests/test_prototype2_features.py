@@ -1069,3 +1069,69 @@ def test_p2_14_static_github_pages_bundle_integrity():
         assert not re.search(r'(?:href|src)="/', content), f"Root-relative asset found in {html_path}"
 
 
+def test_p2_15_admin_scan_logs_filtering_and_csv_export_with_monthly_pass_and_failed_scans(app):
+    _, tok_u, _, _ = register_and_login_user(app, "scanlog_user", "scanlog@example.com", "Phạm Nhật Ký")
+    _, adm_token, _, _ = login_admin(app)
+    client = app.test_client()
+    u_auth = {"Authorization": f"Bearer {tok_u}"}
+    adm_auth = {"Authorization": f"Bearer {adm_token}"}
+
+    # Fund 40.000 VND -> buy Weekly Pass (30.000 VND) leaving 10.000 VND in wallet
+    ord_40k = client.post("/api/topups", headers=u_auth, json={"amount": 40000}).get_json()["data"]
+    client.post(
+        f"/api/admin/topups/{ord_40k['id']}/confirm",
+        headers=adm_auth,
+        json={"bank_reference": "STMT-SCANLOG-40K"},
+    )
+    plans = client.get("/api/passes/my", headers=u_auth).get_json()["data"]["plans"]
+    weekly_plan = next(p for p in plans if p["code"] == "WEEKLY_COMMUTER")
+    client.post("/api/passes/purchase", headers=u_auth, json={"plan_id": weekly_plan["id"]})
+
+    # 1. Scan #1: SINGLE ride (-4.000 VND from Wallet)
+    qr_single = client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "SINGLE"}).get_json()["data"]
+    res_s1 = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr_single["qr_token"]})
+    assert res_s1.status_code == 200
+
+    # 2. Scan #2: Re-scan same SINGLE QR -> FAILED (QR_ALREADY_USED)
+    res_fail = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr_single["qr_token"]})
+    assert res_fail.status_code == 409
+
+    # 3. Scan #3: MONTHLY_PASS ride (0 VND)
+    qr_monthly = client.post("/api/qr/issue", headers=u_auth, json={"ticket_mode": "MONTHLY"}).get_json()["data"]
+    res_mp = client.post("/api/qr/scan", headers=adm_auth, json={"qr_token": qr_monthly["qr_token"]})
+    assert res_mp.status_code == 200
+    assert res_mp.get_json()["data"]["amount"] == 0
+
+    # 4. Query Admin Scan Logs API & verify KPI summary + category filters
+    all_logs_res = client.get("/api/admin/scan-logs?user=scanlog_user", headers=adm_auth)
+    assert all_logs_res.status_code == 200
+    all_data = all_logs_res.get_json()["data"]
+    assert all_data["summary"]["total_count"] == 3
+    assert all_data["summary"]["wallet_success_count"] == 1
+    assert all_data["summary"]["monthly_pass_count"] == 1
+    assert all_data["summary"]["failed_count"] == 1
+
+    mp_only = client.get("/api/admin/scan-logs?scan_type=MONTHLY_PASS&user=scanlog_user", headers=adm_auth).get_json()["data"]
+    assert len(mp_only["scan_logs"]) == 1
+    assert mp_only["scan_logs"][0]["scan_category"] == "MONTHLY_PASS"
+    assert mp_only["scan_logs"][0]["amount_formatted"] == "0 VNĐ (Vé Tháng)"
+
+    fail_only = client.get("/api/admin/scan-logs?scan_type=QR_ALREADY_USED&user=scanlog_user", headers=adm_auth).get_json()["data"]
+    assert len(fail_only["scan_logs"]) == 1
+    assert fail_only["scan_logs"][0]["status"] == "FAILED"
+
+    # 5. Export Scan Logs CSV -> verify UTF-8 BOM, headers, 0 VND Monthly Pass row & FAILED row!
+    csv_res = client.get("/api/admin/scan-logs/export?user=scanlog_user", headers=adm_auth)
+    assert csv_res.status_code == 200
+    assert "text/csv" in csv_res.headers["Content-Type"]
+    assert "velopass_nhat_ky_cong_quet_" in csv_res.headers["Content-Disposition"]
+    raw_bytes = csv_res.data
+    assert raw_bytes.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM for Excel
+    csv_text = raw_bytes.decode("utf-8-sig")
+    assert "Phân loại lượt quét" in csv_text
+    assert "Vé Tháng (0 VNĐ)" in csv_text
+    assert "Quét lỗi (QR_ALREADY_USED)" in csv_text
+    assert "Vé Lượt (Trừ ví)" in csv_text
+
+
+
